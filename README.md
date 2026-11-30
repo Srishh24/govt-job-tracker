@@ -3,7 +3,8 @@
 A simple two-page site for tracking Indian government job notifications.
 
 - **All jobs**: open forms with start/end dates, exam date, exam stages, salary, eligibility and work description. Tick **Mark as filled** or hide with **Not for me**. Set your date of birth and qualification under *My details* to hide jobs you can't apply for.
-- **My forms**: only the forms you filled, nearest exam first, with syllabus, study material and updates (admit card, result, exam date news).
+- **Saved**: jobs you bookmarked to think about.
+- **My forms**: only the forms you filled, with an exam countdown and a timeline (form → admit card → exam → result), nearest exam first, with syllabus, study material and updates (admit card, result, exam date news).
 
 Ticks, removals and your details are saved in your own browser, so each friend has their own list.
 

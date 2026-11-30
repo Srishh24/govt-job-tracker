@@ -4,35 +4,45 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Govt Job Tracker</title>
-  <meta name="theme-color" content="#173f73">
+  <meta name="theme-color" content="#1b3f8f">
+  <meta name="color-scheme" content="light dark">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
   <meta http-equiv="Cache-Control" content="no-cache">
-  <link rel="stylesheet" href="css/style.css?v=4">
+  <link rel="stylesheet" href="css/style.css?v=5">
 </head>
 <body>
   <header class="top">
     <div class="top-inner">
-      <div class="brand">
-        <h1>Govt Job Tracker</h1>
-        <span class="updated" id="updated"></span>
-      </div>
-      <nav class="tabs">
-        <a href="#all" id="tab-all">Jobs <span class="count" id="count-all"></span></a>
-        <a href="#mine" id="tab-mine">My forms <span class="count" id="count-mine"></span></a>
+      <a class="brand" href="#all">
+        <img src="icon.svg" alt="" width="28" height="28">
+        <span>
+          <b>Govt Job Tracker</b>
+          <small id="updated"></small>
+        </span>
+      </a>
+      <nav class="tabs" id="top-tabs">
+        <a href="#all" data-view="all">Jobs</a>
+        <a href="#saved" data-view="saved">Saved <span class="count" data-count="saved"></span></a>
+        <a href="#mine" data-view="mine">My forms <span class="count" data-count="mine"></span></a>
       </nav>
     </div>
   </header>
 
   <main>
-    <!-- ALL JOBS -->
+    <!-- JOBS -->
     <section id="view-all" hidden>
-      <div class="toolbar">
+      <div class="hero" id="hero"></div>
+      <div class="carousel-wrap" id="soon-wrap" hidden>
+        <div class="section-title"><span>⏰ Closing soon</span><small>Swipe →</small></div>
+        <div class="carousel" id="soon"></div>
+      </div>
+
+      <div class="toolbar" id="toolbar">
         <div class="search-wrap">
           <input type="search" id="f-search" placeholder="Search: JE, civil, railway, Delhi…" autocomplete="off">
         </div>
-
         <div class="chip-row" id="field-chips" role="group" aria-label="Field"></div>
         <div class="chip-row" id="quick-chips" role="group" aria-label="Quick filters"></div>
 
@@ -75,21 +85,29 @@
         </details>
       </div>
 
-      <div class="summary" id="summary"></div>
       <div id="job-list"></div>
       <p class="center"><button class="link" id="toggle-removed" hidden></button></p>
       <div id="removed-list" hidden></div>
 
       <details class="panel" id="headlines-panel">
-        <summary>Latest notifications in the news <span class="muted" id="headlines-meta"></span></summary>
+        <summary>📰 Latest notifications in the news <span class="muted" id="headlines-meta"></span></summary>
         <p class="muted small">Auto-fetched headlines. Some may not be in the list above yet. Always confirm on the official site.</p>
         <ul class="news" id="headlines"></ul>
       </details>
     </section>
 
+    <!-- SAVED -->
+    <section id="view-saved" hidden>
+      <div class="page-head">
+        <h2>🔖 Saved for later</h2>
+        <p class="muted">Jobs you're thinking about. Mark them as filled once you apply.</p>
+      </div>
+      <div id="saved-list"></div>
+    </section>
+
     <!-- MY FORMS -->
     <section id="view-mine" hidden>
-      <p class="muted small intro">Forms you've filled, nearest exam first.</p>
+      <div id="mine-hero"></div>
       <div id="mine-list"></div>
     </section>
   </main>
@@ -99,12 +117,30 @@
     · Details are collected automatically from public notices and news, so check the official site before acting.
   </footer>
 
-  <script src="data/jobs.js?v=4"></script>
+  <!-- Bottom navigation (phones) -->
+  <nav class="bottom-nav" id="bottom-nav">
+    <a href="#all" data-view="all"><span class="ico">🔍</span>Jobs</a>
+    <a href="#saved" data-view="saved"><span class="ico">🔖</span>Saved<span class="count" data-count="saved"></span></a>
+    <a href="#mine" data-view="mine"><span class="ico">📝</span>My forms<span class="count" data-count="mine"></span></a>
+  </nav>
+
+  <!-- Job details sheet -->
+  <div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+    <div class="sheet-grip"></div>
+    <button class="sheet-close" id="sheet-close" aria-label="Close">✕</button>
+    <div class="sheet-body" id="sheet-body"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <button class="to-top" id="to-top" aria-label="Back to top" hidden>↑</button>
+
+  <script src="data/jobs.js?v=5"></script>
   <script>
     // feed.js changes every few hours, so always ask for the newest copy.
     document.write('<script src="data/feed.js?t=' + Date.now() + '"><\/script>');
   </script>
-  <script src="js/fields.js?v=4"></script>
-  <script src="js/app.js?v=4"></script>
+  <script src="js/fields.js?v=5"></script>
+  <script src="js/app.js?v=5"></script>
 </body>
 </html>
