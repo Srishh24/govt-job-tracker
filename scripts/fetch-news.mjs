@@ -48,8 +48,14 @@ const TOPIC_QUERIES = [
 ];
 const SITE_QUERY = "(recruitment OR notification OR vacancy OR \"online form\" OR bharti)";
 
-const DRAFT_KEEP_DAYS = 30;   // drop a draft if no headline mentioned it for this long
-const MAX_DRAFTS = 250;
+// Main job list: one page listing every open notification with last date and qualification.
+const FJA_LIST_URL = "https://www.freejobalert.com/latest-notifications/";
+// Each run reads the detail pages of this many jobs that don't have details yet (saved for later runs).
+const DETAIL_LIMIT = +process.env.DETAIL_LIMIT || 400;
+const DETAIL_WORKERS = 3;
+
+const DRAFT_KEEP_DAYS = 30;   // drop a headline-only job if no headline mentioned it for this long
+const MAX_DRAFTS = 4000;
 const MAX_HEADLINES = 60;
 const UPDATE_WORDS = '("admit card" OR result OR "exam date" OR "answer key" OR "city slip" OR "last date")';
 const HEADLINE_DAYS = 10;
@@ -147,7 +153,7 @@ function numDate(m) {
 const IS_NOTIFICATION = /recruitment|notification|vacanc|bharti|apply online|online form/i;
 const NOT_NOTIFICATION = /result|admit card|hall ticket|call letter|answer key|cut ?off|syllabus|exam date|exam pattern|previous year|strategy|how to|salary|merit list|city slip|score ?card|interview schedule|expected|preparation|tips|book list|kab|kya|entrance|admission|d\.el\.ed|\bb\.ed\b/i;
 // Contract, research and one-off academic roles clutter the list, so skip them.
-const SHORT_TERM = /consultant|project (associate|assistant|fellow|scientist)|research (associate|fellow)|\bjrf\b|\bsrf\b|guest (faculty|lecturer)|walk.?in|\bintern(s|ship)?\b|contractual|young professional|amrita|mahavidyalaya|fellows?\b|freshers|off ?campus|hiring/i;
+const SHORT_TERM = /consultant|project (associate|assistant|fellow|scientist)|research (associate|fellow)|\bjrf\b|\bsrf\b|guest (faculty|lecturer)|walk.?in|\bintern(s|ship)?\b|contractual|young professional|amrita|mahavidyalaya|fellows?\b|freshers|off ?campus|hiring|retired/i;
 const MIN_POSTS = 5;
 const GENERIC_NAME = /\b(govt|government|sarkari|latest|top|weekly|this week|today|jobs?|naukri)\b/i;
 
@@ -266,11 +272,11 @@ function titleHasAll(title, words) {
 }
 
 function coveredByCurated(text, jobs) {
-  const t = text.toLowerCase();
+  const set = wordSet(text);
   return jobs.some((j) => {
     if (!j.newsQuery) return false;
     const words = j.newsQuery.toLowerCase().split(/\s+/).filter((w) => w.length > 1 && !/^\d+(\/\d+)?$/.test(w));
-    return words.length && words.every((w) => t.includes(w));
+    return words.length && words.every((w) => set.has(w));
   });
 }
 
@@ -311,6 +317,243 @@ function buildDrafts(rawHeadlines, previous, jobs) {
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---------- full job list + detail pages ----------
+
+async function fetchText(url, tries = 3) {
+  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(25000) });
+  if ((res.status === 429 || res.status >= 500) && tries > 1) {
+    await pause(8000);
+    return fetchText(url, tries - 1);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+function clean(html) {
+  return decode(String(html).replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+const FJA_SECTION = {
+  "Banks": "Bank", "Other Govt Finance": "Bank", "UPSC": "Central Govt", "SSC": "Central Govt",
+  "Other All India": "Central Govt", "All India Fellow": "Central Govt", "Defence": "Defence / Police",
+  "Railways": "Railway", "Medical Jobs": "Health",
+};
+const ALL_INDIA_SECTIONS = new Set(Object.keys(FJA_SECTION));
+
+function anyNumDate(s) {
+  const m = String(s || "").match(/(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)/);
+  return m ? numDate(m) : null;
+}
+
+// Lowest qualification mentioned, mapped to the levels used by the eligibility filter.
+function qualLevel(text) {
+  const t = ` ${String(text || "").toLowerCase()} `;
+  if (/\b(10th|matric|sslc|class 10|8th|5th|read and write)\b/.test(t)) return "10th";
+  if (/\b(12th|10\+2|inter(mediate)?|hsc|puc|class 12)\b/.test(t)) return "12th";
+  if (/\b(diploma|iti|polytechnic|anm|gnm)\b/.test(t)) return "Diploma";
+  const ug = t.replace(/post[\s-]?graduat\w*/g, " ");
+  if (/\b(any graduate|graduat|degree|bachelor|b\.?\s?(a|sc|com|tech|e|ed|pharm|ca|ba|ds|ams|hms)\b|mbbs|llb|bds)/.test(ug)) return "Graduate";
+  if (/\b(post graduat|pg\b|m\.?\s?(a|sc|com|tech|e|ba|phil|d|s|ca)\b|mba|pgdm|ph\.?d|ca\b|icai|cs\b|cma\b)/.test(t)) return "Post Graduate";
+  return null;
+}
+
+function parseAges(text) {
+  const t = String(text || "");
+  let m = t.match(/(\d{2})\s*(?:to|-|–|and)\s*(\d{2})\s*(?:years?|yrs)/i);
+  if (m && +m[1] < +m[2]) return { ageMin: +m[1], ageMax: +m[2] };
+  const max = t.match(/(?:below|under|above|not (?:more|exceed)\w*(?: than)?|maximum|max\.?|upper(?: age)?(?: limit)?|up ?to)[:\s]*(?:the\s*)?(?:age\s*)?(?:of\s*)?(?:limit\s*)?(\d{2})\b/i);
+  const min = t.match(/(?:minimum|min\.?|lower(?: age)?(?: limit)?|at least|attained(?: the)?(?: age)?(?: of)?)[:\s]*(?:age\s*)?(?:of\s*)?(\d{2})\b/i);
+  let ageMax = max ? +max[1] : null;
+  // "35 years (as on ...)" or "45 years (General), 50 years (SC/ST)": the first number is the general upper limit.
+  if (ageMax == null && !min) {
+    const bare = t.match(/^\D{0,15}?(\d{2})\s*(?:years?|yrs)\b/i);
+    if (bare && +bare[1] >= 18 && +bare[1] <= 70) ageMax = +bare[1];
+  }
+  return { ageMin: min ? +min[1] : null, ageMax };
+}
+
+function parseFjaList(html) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const out = new Map();
+  let section = "";
+  const re = /<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>|<tr class="lattrbord[\s\S]*?<\/tr>/g;
+  let m;
+  while ((m = re.exec(html))) {
+    if (m[1] !== undefined) { section = clean(m[1]); continue; }
+    const cells = [...m[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => clean(c[1]));
+    const link = (m[0].match(/href="(https:\/\/www\.freejobalert\.com\/articles\/[^"]+)"/) || [])[1];
+    if (!link || cells.length < 6) continue;
+    const [posted, board, postCell, qual, , last] = cells;
+    const num = (link.match(/-(\d+)\/?$/) || [, link])[1];
+    const id = "fja-" + num;
+    if (out.has(id)) continue;
+    const formEnd = anyNumDate(last);
+    if (formEnd && formEnd < todayIso) continue;
+    const text = `${board} ${postCell} ${link}`;
+    if (SHORT_TERM.test(text) || /retired/i.test(qual)) continue;
+
+    const posts = postCell.match(/(\d[\d,]*)\s*Posts?\b/i);
+    const postName = postCell.replace(/\s*[–-]\s*\d[\d,]*\s*Posts?\s*$/i, "").trim();
+    const allIndia = ALL_INDIA_SECTIONS.has(section);
+    const ruleCat = (CATEGORY_RULES.find(([r]) => r.test(text)) || [])[1];
+    const category = FJA_SECTION[section] && FJA_SECTION[section] !== "Central Govt"
+      ? FJA_SECTION[section] : ruleCat || (allIndia ? "Central Govt" : "State Govt");
+    const addedOn = anyNumDate(posted);
+
+    out.set(id, {
+      id, draft: true, via: "FreeJobAlert",
+      title: `${board} – ${postName}`,
+      org: board,
+      category,
+      location: allIndia ? "All India" : section || "Check notification",
+      vacancies: posts ? +posts[1].replace(/,/g, "") : null,
+      addedOn: addedOn ? addedOn + "T06:00:00.000Z" : new Date().toISOString(),
+      lastSeen: new Date().toISOString(),
+      formStart: null,
+      formEnd,
+      examDate: null,
+      examDateText: "Not added yet",
+      examLevels: [],
+      salary: "Not added yet",
+      minQualification: qualLevel(qual),
+      ageMin: null,
+      ageMax: null,
+      eligibility: qual && qual !== "–" ? `Qualification: ${qual}.` : "Not added yet. Read the official notification.",
+      description: `${postName} at ${board}.`,
+      officialLink: link,
+      newsQuery: board,
+      syllabus: [], materials: [], updates: [], sources: [],
+      detailsFetched: false,
+    });
+  }
+  return [...out.values()];
+}
+
+// Reads the first "label | value" table of a job page (FreeJobAlert, IndGovtJobs, GovtJobsAlert, ...).
+function parseDetailPage(html) {
+  const body = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, "");
+  const rows = {};
+  for (const t of (body.match(/<table[\s\S]*?<\/table>/gi) || []).slice(0, 2)) {
+    for (const r of t.match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+      const c = [...r.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((x) => clean(x[1]));
+      if (c.length >= 2 && c[0] && c[1] && c[0].length < 50 && !(c[0].toLowerCase() in rows)) rows[c[0].toLowerCase()] = c[1];
+    }
+  }
+  const get = (re) => { const k = Object.keys(rows).find((x) => re.test(x)); return k ? rows[k] : ""; };
+  const text = clean(body);
+  const d = {};
+
+  let salary = get(/^(pay|salary|pay scale|stipend|remuneration|emoluments?|pay level)/);
+  if (!salary) {
+    const faq = text.match(/what is the (?:salary|pay)[^?]*\?\s*(.{5,220}?)(?=\s(?:what|who|how|when|where|is there|can|does|will)\b|$)/i);
+    const any = text.match(/(?:salary|pay scale|pay matrix|pay level|stipend|remuneration|emoluments?)[^.]{0,100}?(?:rs\.?|₹|inr)\s?[\d,]{4,}[^.]{0,60}/i);
+    salary = faq ? faq[1] : any ? any[0] : "";
+  }
+  if (salary) d.salary = salary.slice(0, 200);
+
+  const age = get(/^age/);
+  if (age) Object.assign(d, parseAges(age), { ageText: age.slice(0, 160) });
+  const qual = get(/^(qualification|minimum qualification|educational qualification|who can apply|eligibility)/);
+  if (qual) { d.qualText = qual.slice(0, 220); d.minQualification = qualLevel(qual); }
+  const start = anyNumDate(get(/start date|starting date|opening date|apply.*from/));
+  if (start) d.formStart = start;
+  const end = anyNumDate(get(/^last date|closing date|end date/));
+  if (end) d.formEnd = end;
+  const exam = anyNumDate(get(/exam date|date of exam|written (?:test|exam)/));
+  if (exam) d.examDate = exam;
+  const sel = get(/^selection/);
+  if (sel && sel.length < 160) d.examLevels = sel.split(/\s*(?:,|\+|→|;|\band\b|\/)\s*/).filter((x) => x && x.length < 50).slice(0, 6);
+  const fee = get(/application fee|^fee/);
+  if (fee) d.fee = fee.slice(0, 120);
+  const site = get(/official website/);
+  if (/^https?:\/\//.test(site)) d.officialSite = site.split(" ")[0];
+
+  const h1 = body.search(/<\/h1>/i);
+  const article = h1 >= 0 ? body.slice(h1) : body;
+  const intro = [...article.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)].map((p) => clean(p[1]))
+    .find((p) => p.length > 80 && !/\b(home|latest jobs|admit card)\b.*\b(results|syllabus)\b/i.test(p) &&
+      !/whatsapp|telegram|instagram|facebook|\bfollow\b|\bshare\b|copy link|subscribe|google news/i.test(p) &&
+      /recruit|notification|post|vacanc|invit|applica/i.test(p));
+  if (intro) d.intro = intro.slice(0, 320);
+  return d;
+}
+
+function applyDetails(job, d) {
+  const j = { ...job, detailsFetched: true };
+  if (d.salary) j.salary = d.salary;
+  if (d.formStart) j.formStart = d.formStart;
+  if (d.formEnd && !j.formEnd) j.formEnd = d.formEnd;
+  if (d.examDate) { j.examDate = d.examDate; j.examDateText = null; }
+  if (d.examLevels && d.examLevels.length) j.examLevels = d.examLevels;
+  if (d.minQualification) j.minQualification = d.minQualification;
+  if (d.ageMin != null) j.ageMin = d.ageMin;
+  if (d.ageMax != null) j.ageMax = d.ageMax;
+  const parts = [];
+  if (d.qualText) parts.push(`Qualification: ${d.qualText}`);
+  else if (/^Qualification:/.test(job.eligibility)) parts.push(job.eligibility.replace(/\.$/, ""));
+  if (d.ageText) parts.push(`Age: ${d.ageText}`);
+  if (d.fee) parts.push(`Fee: ${d.fee}`);
+  if (parts.length) j.eligibility = parts.join(". ").replace(/\.\./g, ".") + ".";
+  if (d.intro) j.description = d.intro;
+  if (d.officialSite) j.officialSite = d.officialSite;
+  return j;
+}
+
+const DETAIL_FIELDS = ["salary", "formStart", "formEnd", "examDate", "examDateText", "examLevels", "minQualification",
+  "ageMin", "ageMax", "eligibility", "description", "officialSite", "detailsFetched"];
+
+// Fill details for jobs that don't have them yet, newest first, up to DETAIL_LIMIT pages per run.
+async function fillDetails(jobs, previousById, errors) {
+  for (const [i, j] of jobs.entries()) {
+    const p = previousById.get(j.id);
+    if (p && p.detailsFetched) {
+      const keepEnd = j.formEnd;
+      for (const f of DETAIL_FIELDS) if (p[f] !== undefined) j[f] = p[f];
+      if (keepEnd) j.formEnd = keepEnd;            // the list's last date is the most current
+      jobs[i] = j;
+    }
+  }
+  const todo = jobs
+    .map((j, i) => ({ j, i }))
+    .filter(({ j }) => !j.detailsFetched && /^https?:\/\//.test(j.officialLink) && !/news\.google\.com/.test(j.officialLink))
+    .sort((a, b) => Date.parse(b.j.addedOn) - Date.parse(a.j.addedOn))
+    .slice(0, DETAIL_LIMIT);
+  let done = 0, failed = 0;
+  async function worker() {
+    while (todo.length) {
+      const { j, i } = todo.shift();
+      try {
+        jobs[i] = applyDetails(j, parseDetailPage(await fetchText(j.officialLink)));
+        done++;
+      } catch (e) { failed++; }
+      await pause(300);
+    }
+  }
+  await Promise.all(Array.from({ length: DETAIL_WORKERS }, worker));
+  if (failed) errors.push(`detail pages: ${failed} failed`);
+  return done;
+}
+
+const wordSet = (s) => new Set(String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter(Boolean));
+
+// Is this headline about a job already in the full list? (same organisation + same post count or post name)
+function makeFullListMatcher(fullJobs) {
+  const prepared = fullJobs.map((j) => ({
+    org: nameWords(j.org).filter((w) => w.length > 1),
+    posts: j.vacancies ? String(j.vacancies) : null,
+    postWords: nameWords(j.title.split(" – ")[1] || "").filter((w) => w.length > 3),
+  })).filter((p) => p.org.length);
+  return (title) => {
+    const set = wordSet(title.replace(/(\d),(\d)/g, "$1$2"));
+    const t = title.toLowerCase();
+    return prepared.some((p) => {
+      if (!p.org.every((w) => set.has(w))) return false;
+      if (p.posts && set.has(p.posts)) return true;
+      return p.postWords.length === 0 || p.postWords.some((w) => t.includes(w));
+    });
+  };
+}
+
 async function main() {
   const jobs = await loadJobs();
   const previous = await loadPreviousFeed();
@@ -345,18 +588,46 @@ async function main() {
   const headlines = raw.filter((h) => IS_NOTIFICATION.test(h.title) && !NOT_NOTIFICATION.test(h.title))
     .slice(0, MAX_HEADLINES);
 
-  // If every headline request failed, keep the old drafts instead of wiping them.
-  const drafts = raw.length ? buildDrafts(raw, previous.drafts, jobs) : previous.drafts || [];
+  // 1. Full list of open notifications (has last date + qualification for every job).
+  const prevDrafts = previous.drafts || [];
+  let fullJobs;
+  try {
+    fullJobs = parseFjaList(await fetchText(FJA_LIST_URL));
+    sourceStats.unshift({ name: "FreeJobAlert full list", items: fullJobs.length, ok: true });
+  } catch (e) {
+    errors.push(`FreeJobAlert full list: ${e.message}`);
+    sourceStats.unshift({ name: "FreeJobAlert full list", items: 0, ok: false });
+    const todayIso = new Date().toISOString().slice(0, 10);
+    fullJobs = prevDrafts.filter((d) => d.id.startsWith("fja-") && (!d.formEnd || d.formEnd >= todayIso));
+  }
+
+  // 2. Jobs only seen in headlines (other sites), skipping ones already in the full list or the checked list.
+  const isListed = makeFullListMatcher(fullJobs);
+  const headlineOnly = raw.length
+    ? buildDrafts(raw.filter((h) => !isListed(h.title)), prevDrafts.filter((d) => !d.id.startsWith("fja-")), jobs)
+    : prevDrafts.filter((d) => !d.id.startsWith("fja-"));
+  // Covered by the checked list? Drop from the full list too.
+  const fullClean = fullJobs.filter((j) => !coveredByCurated(`${j.org} ${j.title}`, jobs));
+
+  const drafts = [...fullClean, ...headlineOnly.filter((d) => !isListed(d.sources[0]?.title || d.title))];
+
+  // 3. Read job pages for salary, age, selection process, exam date.
+  const prevById = new Map(prevDrafts.map((d) => [d.id, d]));
+  const filledNow = await fillDetails(drafts, prevById, errors);
+  drafts.sort((a, b) => Date.parse(b.addedOn) - Date.parse(a.addedOn));
+  drafts.splice(MAX_DRAFTS);
 
   const jobNews = {};
   // Auto-added jobs: match updates from what we already fetched (no extra requests).
   const UPDATE_RE = /admit card|hall ticket|call letter|result|answer key|exam date|city slip|last date|extended|cut ?off|merit list|schedule/i;
+  const updatePool = pool.filter((i) => UPDATE_RE.test(i.title)).map((i) => ({ i, set: wordSet(i.title) }));
   for (const d of drafts) {
-    const words = nameWords(d.org).filter((w) => !/^\d+$/.test(w));
-    const own = new Set(d.sources.map((s) => s.title));
-    jobNews[d.id] = pool
-      .filter((i) => !own.has(i.title) && UPDATE_RE.test(i.title) && titleHasAll(i.title, words))
-      .slice(0, 6);
+    const words = nameWords(d.org).filter((w) => !/^\d+$/.test(w) && w.length > 1);
+    if (!words.length) continue;
+    const own = new Set((d.sources || []).map((s) => s.title));
+    const found = updatePool.filter(({ i, set }) => !own.has(i.title) && words.every((w) => set.has(w)))
+      .slice(0, 5).map(({ i }) => i);
+    if (found.length) jobNews[d.id] = found;
   }
 
   // Checked jobs: one targeted Google News search each.
@@ -378,12 +649,17 @@ async function main() {
   await writeFile(
     FEED_FILE,
     "// Generated by `npm run fetch`. Do not edit by hand.\nwindow.FEED_DATA = " +
-      JSON.stringify(feed, null, 2) + ";\n"
+      JSON.stringify(feed) + ";\n"
   );
 
   const newsCount = Object.values(jobNews).reduce((n, a) => n + a.length, 0);
   const okSources = sourceStats.filter((s) => s.ok).length;
   console.log(`Read ${pool.length} items from ${okSources}/${sourceStats.length} sources.`);
+  const withDetails = drafts.filter((d) => d.detailsFetched).length;
+  const withSalary = drafts.filter((d) => d.salary && d.salary !== "Not added yet").length;
+  const withEnd = drafts.filter((d) => d.formEnd).length;
+  console.log(`Read ${filledNow} job pages this run. Auto-added jobs: ${drafts.length}, ` +
+    `with last date ${withEnd}, with salary ${withSalary}, details read ${withDetails}.`);
   console.log(`Saved ${headlines.length} headlines, ${drafts.length} auto-added jobs and ${newsCount} exam updates to data/feed.js`);
   if (errors.length) console.warn("Some requests failed:\n  " + errors.join("\n  "));
 }

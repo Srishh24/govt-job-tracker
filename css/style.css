@@ -97,6 +97,8 @@ input[type=search], input[type=date], select {
 .btn.primary.on { background: var(--green-bg); color: var(--green); }
 .btn:hover { filter: brightness(.96); }
 .actions a { margin-left: auto; font-size: 14px; }
+.actions .links { margin-left: auto; display: flex; gap: 14px; flex-wrap: wrap; }
+.actions .links a { margin-left: 0; }
 .link { background: none; border: none; color: var(--blue); cursor: pointer; text-decoration: underline; }
 
 .exam-big { text-align: right; }

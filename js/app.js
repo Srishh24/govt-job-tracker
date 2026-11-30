@@ -116,7 +116,11 @@
     return job.examDateText || (job.examDate ? fmt(job.examDate) : "TBA");
   }
   function siteLink(job) {
-    return `<a href="${safeUrl(job.officialLink)}" target="_blank" rel="noopener">${job.draft ? "Read news ↗" : "Official site ↗"}</a>`;
+    if (!job.draft) return `<a href="${safeUrl(job.officialLink)}" target="_blank" rel="noopener">Official site ↗</a>`;
+    const label = job.via ? `Full details (${esc(job.via)}) ↗` : "Read news ↗";
+    const official = job.officialSite
+      ? `<a href="${safeUrl(job.officialSite)}" target="_blank" rel="noopener">Official site ↗</a>` : "";
+    return `<span class="links">${official}<a href="${safeUrl(job.officialLink)}" target="_blank" rel="noopener">${label}</a></span>`;
   }
   function chips(list) {
     return list && list.length
@@ -124,12 +128,15 @@
   }
 
   // ---------- ALL JOBS ----------
+  const PAGE = 50;
+  let pageSize = PAGE;
   function jobCard(job, { removedView = false } = {}) {
     const st = formStatus(job);
     const el = eligibility(job);
     const filled = isFilled(job.id);
     const newBadge = isNew(job.addedOn) ? `<span class="badge new">New</span>` : "";
-    const vac = job.vacancies ? ` · ${Number(job.vacancies).toLocaleString("en-IN")} posts` : "";
+    const vac = job.vacancies
+      ? ` · ${Number(job.vacancies).toLocaleString("en-IN")} post${job.vacancies === 1 ? "" : "s"}` : "";
     const autoBadge = job.draft ? `<span class="badge auto">Auto-added</span>` : "";
     const missing = job.draft ? "Not added yet" : "TBA";
     return `
@@ -142,7 +149,7 @@
           <span class="badge ${st.cls}">${esc(st.text)}</span>
         </div>
         <div class="dates">
-          <div><span>Form start</span><b>${job.formStart ? fmt(job.formStart) : job.draft ? missing : "Open now"}</b></div>
+          <div><span>Form start</span><b>${job.formStart ? fmt(job.formStart) : job.draft && !job.via ? missing : "Open now"}</b></div>
           <div><span>Form end</span><b>${job.formEnd ? fmt(job.formEnd) : missing}</b></div>
           <div><span>Exam</span><b>${job.draft && job.examDate ? fmt(job.examDate) : esc(examText(job))}</b></div>
         </div>
@@ -151,8 +158,10 @@
           <dt>Salary</dt><dd>${esc(job.salary)}</dd>
           <dt>Eligibility</dt><dd>${esc(job.eligibility)}
             ${el.ok === false ? `<div class="warn small">You may not be eligible: ${esc(el.reasons.join("; "))}</div>` : ""}</dd>
-          <dt>${job.draft ? "Headline" : "Work"}</dt><dd>${esc(job.description)}
-            ${job.draft ? `<div class="muted small">Details were read from a news headline. Check the news or official notification.</div>` : ""}</dd>
+          <dt>${job.draft && !job.via ? "Headline" : "Work"}</dt><dd>${esc(job.description)}
+            ${job.draft ? `<div class="muted small">${job.via
+              ? `Details collected automatically from ${esc(job.via)}. Confirm on the official notification.`
+              : "Details were read from a news headline. Check the news or official notification."}</div>` : ""}</dd>
         </dl>
         <div class="actions">
           ${removedView
@@ -192,9 +201,14 @@
     if (onlyEligible && eligibility({}).ok === null && !state.profile.qual && !state.profile.dob)
       hint = `<p class="muted small">Fill in "My details" above so the eligibility filter can work.</p>`;
 
-    $("job-list").innerHTML = hint + (list.length
-      ? list.map((j) => jobCard(j)).join("")
-      : `<div class="empty">No jobs match. Try clearing filters or ticking "Show closed forms".</div>`);
+    const shown = list.slice(0, pageSize);
+    const more = list.length - shown.length;
+    $("job-list").innerHTML = hint +
+      (list.length ? `<p class="muted small">${list.length.toLocaleString("en-IN")} jobs</p>` : "") +
+      (list.length
+        ? shown.map((j) => jobCard(j)).join("") +
+          (more > 0 ? `<p class="center"><button class="btn" id="show-more">Show ${Math.min(more, PAGE)} more (${more.toLocaleString("en-IN")} left)</button></p>` : "")
+        : `<div class="empty">No jobs match. Try clearing filters or ticking "Show closed forms".</div>`);
 
     const removed = JOBS.filter((j) => isRemoved(j.id));
     const btn = $("toggle-removed");
@@ -341,7 +355,12 @@
         drafts: $("f-drafts").checked, sort: $("f-sort").value };
       save(); renderAll();
     }));
-    $("f-search").addEventListener("input", renderAll);
+    $("f-search").addEventListener("input", () => { pageSize = PAGE; renderAll(); });
+    ["f-eligible", "f-closed", "f-drafts", "f-sort", "f-category"].forEach((id) =>
+      $(id).addEventListener("change", () => { pageSize = PAGE; }, true));
+    document.addEventListener("click", (e) => {
+      if (e.target.id === "show-more") { pageSize += PAGE; renderAll(); }
+    });
     $("toggle-removed").addEventListener("click", () => {
       $("removed-list").hidden = !$("removed-list").hidden; renderAll();
     });
