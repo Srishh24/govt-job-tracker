@@ -22,6 +22,19 @@
     ...DRAFTS,
     ...Object.values(state.savedDrafts).filter((d) => !liveIds.has(d.id) && state.filled.includes(d.id)),
   ];
+  // Engineering / branch tags, worked out once per job from its title, eligibility and description.
+  const FIELDS = window.JOB_FIELDS || { classify: () => ({ engg: false, branches: [], anyGrad: false }), BRANCH_NAMES: [] };
+  for (const j of JOBS) {
+    // Post name + qualification only. The work description often talks about the employer, not the post.
+    const post = j.via ? (j.title.split(" – ")[1] || j.title) : j.title;
+    j._f = FIELDS.classify([post, j.eligibility, j.draft && !j.via ? j.description : "",
+      (j.examLevels || []).join(" ")].join(" "));
+  }
+
+  // Filters: field defaults to Engineering.
+  const F = Object.assign({ field: "engg", branches: [], anyGrad: false, unspecified: true,
+    eligible: false, week: false, onlyNew: false }, state.filters);
+
   // Anything newer than the previous visit is marked "New". First visit: last 3 days.
   const prevVisit = state.lastVisit ? Date.parse(state.lastVisit) : Date.now() - 3 * DAY;
   state.lastVisit = new Date().toISOString();
@@ -77,13 +90,14 @@
   function formStatus(job) {
     const start = daysUntil(job.formStart);
     const end = daysUntil(job.formEnd);
-    if (start != null && start > 0) return { key: "upcoming", cls: "", text: `Opens ${fmt(job.formStart)}` };
-    if (end == null && job.draft) return { key: "open", cls: "", text: "Check dates" };
-    if (end == null) return { key: "open", cls: "open", text: "Form open" };
-    if (end < 0) return { key: "closed", cls: "closed", text: "Form closed" };
-    if (end === 0) return { key: "open", cls: "soon", text: "Last day today" };
-    if (end <= 5) return { key: "open", cls: "soon", text: `Closes in ${end} day${end > 1 ? "s" : ""}` };
-    return { key: "open", cls: "open", text: `Open · ${end} days left` };
+    if (start != null && start > 0) return { key: "upcoming", cls: "", text: `Opens ${relDays(start)}`, end };
+    if (end == null && job.draft) return { key: "open", cls: "", text: "Check dates", end };
+    if (end == null) return { key: "open", cls: "open", text: "Form open", end };
+    if (end < 0) return { key: "closed", cls: "closed", text: "Closed", end };
+    if (end === 0) return { key: "open", cls: "urgent", text: "Last day today", end };
+    if (end <= 2) return { key: "open", cls: "urgent", text: `${end} day${end > 1 ? "s" : ""} left`, end };
+    if (end <= 7) return { key: "open", cls: "soon", text: `${end} days left`, end };
+    return { key: "open", cls: "open", text: `${end} days left`, end };
   }
 
   function userAge() {
@@ -128,98 +142,192 @@
   }
 
   // ---------- ALL JOBS ----------
-  const PAGE = 50;
+  const PAGE = 40;
   let pageSize = PAGE;
+
+  function shortSalary(s) {
+    if (!s || s === "Not added yet") return null;
+    return s.replace(/\s+/g, " ").replace(/^(Rs\.?|INR)\s*/i, "₹").slice(0, 70);
+  }
+
   function jobCard(job, { removedView = false } = {}) {
     const st = formStatus(job);
     const el = eligibility(job);
     const filled = isFilled(job.id);
-    const newBadge = isNew(job.addedOn) ? `<span class="badge new">New</span>` : "";
-    const vac = job.vacancies
-      ? ` · ${Number(job.vacancies).toLocaleString("en-IN")} post${job.vacancies === 1 ? "" : "s"}` : "";
-    const autoBadge = job.draft ? `<span class="badge auto">Auto-added</span>` : "";
-    const missing = job.draft ? "Not added yet" : "TBA";
+    const f = job._f || { branches: [] };
+    const salary = shortSalary(job.salary);
+    const posts = job.vacancies ? `${Number(job.vacancies).toLocaleString("en-IN")} post${job.vacancies === 1 ? "" : "s"}` : null;
+    const qual = job.minQualification ? `${job.minQualification}+` : null;
+    const accent = filled ? "filled" : st.cls === "urgent" ? "urgent" : st.cls === "soon" ? "soon" : "";
+
+    const tags = [
+      `<span class="chip grey">${esc(job.category)}</span>`,
+      job.location && job.location !== "Check notification" ? `<span class="chip grey">${esc(job.location)}</span>` : "",
+      ...f.branches.map((b) => `<span class="chip branch">${esc(b)}</span>`),
+      f.engg && !f.branches.length ? `<span class="chip branch">Engineering</span>` : "",
+      ...(job.examLevels || []).filter((x) => x.length <= 32).slice(0, 4).map((x) => `<span class="chip">${esc(x)}</span>`),
+    ].join("");
+
+    const examVal = job.examDate ? fmt(job.examDate) : job.draft ? "Not added yet" : examText(job);
     return `
-      <article class="card ${filled ? "filled" : ""} ${job.draft ? "draft" : ""}">
+      <article class="card ${accent} ${job.draft ? "draft" : ""}">
         <div class="card-head">
           <div>
-            <h2>${esc(job.title)}${newBadge}${autoBadge}</h2>
-            <div class="org">${esc(job.org)} · ${esc(job.location)} · ${esc(job.category)}${vac}</div>
+            <h2>${esc(job.title)}${isNew(job.addedOn) ? `<span class="badge new">New</span>` : ""}</h2>
+            <div class="org">${esc(job.org)}${posts ? ` · ${posts}` : ""}</div>
           </div>
           <span class="badge ${st.cls}">${esc(st.text)}</span>
         </div>
-        <div class="dates">
-          <div><span>Form start</span><b>${job.formStart ? fmt(job.formStart) : job.draft && !job.via ? missing : "Open now"}</b></div>
-          <div><span>Form end</span><b>${job.formEnd ? fmt(job.formEnd) : missing}</b></div>
-          <div><span>Exam</span><b>${job.draft && job.examDate ? fmt(job.examDate) : esc(examText(job))}</b></div>
+
+        <div class="keyfacts">
+          <div class="kf ${job.formEnd ? "" : "missing"}"><span>Last date</span>
+            <b>${job.formEnd ? fmt(job.formEnd) : "Not added yet"}</b></div>
+          <div class="kf salary ${salary ? "" : "missing"}"><span>Salary</span>
+            <b title="${esc(job.salary)}">${esc(salary || "Not added yet")}</b></div>
+          <div class="kf ${qual ? "" : "missing"}"><span>Qualification</span><b>${esc(qual || "See details")}</b></div>
         </div>
-        ${chips(job.examLevels)}
-        <dl class="facts">
-          <dt>Salary</dt><dd>${esc(job.salary)}</dd>
-          <dt>Eligibility</dt><dd>${esc(job.eligibility)}
-            ${el.ok === false ? `<div class="warn small">You may not be eligible: ${esc(el.reasons.join("; "))}</div>` : ""}</dd>
-          <dt>${job.draft && !job.via ? "Headline" : "Work"}</dt><dd>${esc(job.description)}
-            ${job.draft ? `<div class="muted small">${job.via
-              ? `Details collected automatically from ${esc(job.via)}. Confirm on the official notification.`
-              : "Details were read from a news headline. Check the news or official notification."}</div>` : ""}</dd>
-        </dl>
+
+        <div class="chips">${tags}</div>
+        ${el.ok === false ? `<div class="warn small">You may not be eligible: ${esc(el.reasons.join("; "))}</div>` : ""}
+
+        <details class="details">
+          <summary>Eligibility, work &amp; dates</summary>
+          <dl class="facts">
+            <dt>Salary</dt><dd>${esc(job.salary)}</dd>
+            <dt>Eligibility</dt><dd>${esc(job.eligibility)}</dd>
+            <dt>${job.draft && !job.via ? "Headline" : "Work"}</dt><dd>${esc(job.description)}</dd>
+            <dt>Form start</dt><dd>${job.formStart ? fmt(job.formStart) : job.draft && !job.via ? "Not added yet" : "Open now"}</dd>
+            <dt>Exam</dt><dd>${esc(examVal)}</dd>
+          </dl>
+          ${job.draft ? `<div class="note">${job.via
+            ? `Collected automatically from ${esc(job.via)}. Confirm on the official notification.`
+            : "Read from a news headline. Check the news or official notification."}</div>` : ""}
+        </details>
+
         <div class="actions">
           ${removedView
             ? `<button class="btn" data-act="restore" data-id="${esc(job.id)}">Restore</button>`
-            : `<button class="btn primary ${filled ? "on" : ""}" data-act="fill" data-id="${esc(job.id)}">${filled ? "✓ Form filled" : "Mark as filled"}</button>
-               <button class="btn" data-act="remove" data-id="${esc(job.id)}">✕ Not for me</button>`}
+            : `<button class="btn primary ${filled ? "on" : ""}" data-act="fill" data-id="${esc(job.id)}">${filled ? "✓ Filled" : "Mark as filled"}</button>
+               <button class="btn ghost" data-act="remove" data-id="${esc(job.id)}" title="Hide this job">✕ Not for me</button>`}
           ${siteLink(job)}
         </div>
       </article>`;
   }
 
-  function renderAll() {
-    const q = ($("f-search").value || "").trim().toLowerCase();
-    const cat = $("f-category").value;
-    const onlyEligible = $("f-eligible").checked;
+  // ---------- filtering ----------
+  function baseList() {
     const showClosed = $("f-closed").checked;
-    const sort = $("f-sort").value;
     const showDrafts = $("f-drafts").checked;
+    return JOBS.filter((j) => !isRemoved(j.id) &&
+      (showDrafts || !j.draft || isFilled(j.id)) &&
+      (showClosed || formStatus(j).key !== "closed"));
+  }
 
-    let list = JOBS.filter((j) => !isRemoved(j.id));
-    if (!showDrafts) list = list.filter((j) => !j.draft || isFilled(j.id));
-    if (!showClosed) list = list.filter((j) => formStatus(j).key !== "closed");
-    if (cat) list = list.filter((j) => j.category === cat);
-    if (onlyEligible) list = list.filter((j) => eligibility(j).ok !== false);
-    if (q) list = list.filter((j) =>
-      [j.title, j.org, j.location, j.category, j.description, j.eligibility].join(" ").toLowerCase().includes(q));
+  function matchesField(j, branches = F.branches) {
+    if (F.field !== "engg") return true;
+    const f = j._f;
+    if (!f.engg) return F.anyGrad && f.anyGrad;
+    if (!branches.length) return true;
+    if (!f.branches.length) return F.unspecified;
+    return f.branches.some((b) => branches.includes(b));
+  }
 
+  function matchesRest(j, q) {
+    if ($("f-category").value && j.category !== $("f-category").value) return false;
+    if (F.eligible && eligibility(j).ok === false) return false;
+    if (F.week) { const e = daysUntil(j.formEnd); if (e == null || e < 0 || e > 7) return false; }
+    if (F.onlyNew && !isNew(j.addedOn)) return false;
+    if (q && ![j.title, j.org, j.location, j.category, j.description, j.eligibility, j.salary,
+      ...(j._f ? j._f.branches : [])].join(" ").toLowerCase().includes(q)) return false;
+    return true;
+  }
+
+  function sortList(list) {
+    const sort = $("f-sort").value;
     const order = { open: 0, upcoming: 1, closed: 2 };
-    list.sort((a, b) => {
+    return list.sort((a, b) => {
       if (sort === "newest") return (b.addedOn || "").localeCompare(a.addedOn || "");
+      if (sort === "posts") return (b.vacancies || 0) - (a.vacancies || 0);
       const sa = formStatus(a).key, sb = formStatus(b).key;
       if (sa !== sb) return order[sa] - order[sb];
       return (a.formEnd || "9999").localeCompare(b.formEnd || "9999");
     });
+  }
+
+  function chipBtn(label, n, on, data, cls = "") {
+    return `<button class="fchip ${cls} ${on ? "on" : ""}" ${data}>${esc(label)}${n != null ? `<span class="n">${n.toLocaleString("en-IN")}</span>` : ""}</button>`;
+  }
+
+  function renderChips(base, q) {
+    const rest = base.filter((j) => matchesRest(j, q));
+    const engg = rest.filter((j) => j._f.engg);
+    let html = chipBtn("Engineering", engg.length, F.field === "engg", `data-field="engg"`) +
+      chipBtn("All jobs", rest.length, F.field === "all", `data-field="all"`);
+    if (F.field === "engg") {
+      html += `<span class="chip-sep"></span>` +
+        chipBtn("All branches", null, !F.branches.length, `data-branch=""`, "sub");
+      for (const b of FIELDS.BRANCH_NAMES) {
+        const n = engg.filter((j) => j._f.branches.includes(b)).length;
+        html += chipBtn(b, n, F.branches.includes(b), `data-branch="${esc(b)}"`, "sub");
+      }
+      html += `<span class="chip-sep"></span>`;
+      if (F.branches.length)
+        html += chipBtn("Branch not stated", engg.filter((j) => !j._f.branches.length).length, F.unspecified, `data-toggle="unspecified"`, "sub");
+      html += chipBtn("+ Any-graduate jobs", rest.filter((j) => !j._f.engg && j._f.anyGrad).length, F.anyGrad, `data-toggle="anyGrad"`, "sub");
+    }
+    $("field-chips").innerHTML = html;
+
+    const inField = rest.filter((j) => matchesField(j));
+    const scope = base.filter((j) => matchesField(j) && matchesRest(j, q));
+    const weekN = scope.filter((j) => { const e = daysUntil(j.formEnd); return e != null && e >= 0 && e <= 7; }).length;
+    const newN = scope.filter((j) => isNew(j.addedOn)).length;
+    $("quick-chips").innerHTML =
+      chipBtn("Eligible for me", null, F.eligible, `data-toggle="eligible"`, "sub") +
+      chipBtn("Closing this week", F.week ? null : weekN, F.week, `data-toggle="week"`, "sub") +
+      chipBtn("New since last visit", F.onlyNew ? null : newN, F.onlyNew, `data-toggle="onlyNew"`, "sub");
+    return inField;
+  }
+
+  function renderAll() {
+    const q = ($("f-search").value || "").trim().toLowerCase();
+    const base = baseList();
+    const list = sortList(renderChips(base, q));
+
+    const weekN = list.filter((j) => { const e = daysUntil(j.formEnd); return e != null && e >= 0 && e <= 7; }).length;
+    const newN = list.filter((j) => isNew(j.addedOn)).length;
+    $("summary").innerHTML = list.length
+      ? `<span><b>${list.length.toLocaleString("en-IN")}</b> jobs</span>` +
+        (weekN ? `<span><b>${weekN}</b> closing this week</span>` : "") +
+        (newN ? `<span><b>${newN}</b> new</span>` : "")
+      : "";
 
     let hint = "";
-    if (onlyEligible && eligibility({}).ok === null && !state.profile.qual && !state.profile.dob)
-      hint = `<p class="muted small">Fill in "My details" above so the eligibility filter can work.</p>`;
+    if (F.eligible && !state.profile.qual && !state.profile.dob)
+      hint = `<p class="muted small">Add your date of birth and qualification under "More filters &amp; my details" so "Eligible for me" can work.</p>`;
 
     const shown = list.slice(0, pageSize);
     const more = list.length - shown.length;
-    $("job-list").innerHTML = hint +
-      (list.length ? `<p class="muted small">${list.length.toLocaleString("en-IN")} jobs</p>` : "") +
-      (list.length
-        ? shown.map((j) => jobCard(j)).join("") +
-          (more > 0 ? `<p class="center"><button class="btn" id="show-more">Show ${Math.min(more, PAGE)} more (${more.toLocaleString("en-IN")} left)</button></p>` : "")
-        : `<div class="empty">No jobs match. Try clearing filters or ticking "Show closed forms".</div>`);
+    $("job-list").innerHTML = hint + (list.length
+      ? shown.map((j) => jobCard(j)).join("") +
+        (more > 0 ? `<button class="btn more-btn" id="show-more">Show ${Math.min(more, PAGE)} more · ${more.toLocaleString("en-IN")} left</button>` : "")
+      : `<div class="empty">No jobs match these filters.<br><button class="link" id="clear-filters">Clear filters</button></div>`);
 
     const removed = JOBS.filter((j) => isRemoved(j.id));
     const btn = $("toggle-removed");
     btn.hidden = removed.length === 0;
     const open = !$("removed-list").hidden;
-    btn.textContent = open ? "Hide removed jobs" : `Show ${removed.length} removed job${removed.length > 1 ? "s" : ""}`;
-    $("removed-list").innerHTML = `<div class="removed">${removed.map((j) => jobCard(j, { removedView: true })).join("")}</div>`;
+    btn.textContent = open ? "Hide removed jobs" : `Show ${removed.length} hidden job${removed.length > 1 ? "s" : ""}`;
+    $("removed-list").innerHTML = open
+      ? `<div class="removed">${removed.map((j) => jobCard(j, { removedView: true })).join("")}</div>` : "";
     if (!removed.length) $("removed-list").hidden = true;
 
-    $("count-all").textContent = JOBS.filter((j) => !isRemoved(j.id) && formStatus(j).key !== "closed").length;
+    $("count-all").textContent = list.length.toLocaleString("en-IN");
     $("count-mine").textContent = state.filled.length || "";
+
+    const extra = [$("f-category").value, $("f-sort").value !== "closing" ? "sorted" : "",
+      $("f-closed").checked ? "incl. closed" : "", !$("f-drafts").checked ? "no auto-added" : ""].filter(Boolean);
+    const prof = [userAge() != null ? `age ${userAge()}` : "", state.profile.qual || ""].filter(Boolean);
+    $("more-summary").textContent = [...extra, ...prof].length ? `(${[...extra, ...prof].join(", ")})` : "";
   }
 
   function renderHeadlines() {
@@ -321,12 +429,12 @@
     if (mine) renderMine();
   }
 
-  function renderProfileSummary() {
-    const age = userAge();
-    const parts = [];
-    if (age != null) parts.push(`age ${age}`);
-    if (state.profile.qual) parts.push(state.profile.qual);
-    $("profile-summary").textContent = parts.length ? `(${parts.join(", ")})` : "(not set)";
+
+  function saveFilters() {
+    state.filters = Object.assign({}, F, {
+      closed: $("f-closed").checked, drafts: $("f-drafts").checked, sort: $("f-sort").value,
+    });
+    save();
   }
 
   function init() {
@@ -339,56 +447,76 @@
     $("p-dob").value = state.profile.dob || "";
     $("p-qual").value = state.profile.qual || "";
     $("p-relax").value = state.profile.relax || "0";
-    $("f-eligible").checked = !!state.filters.eligible;
     $("f-closed").checked = !!state.filters.closed;
     $("f-sort").value = state.filters.sort || "closing";
     $("f-drafts").checked = state.filters.drafts !== false;
-    if (!state.profile.dob && !state.profile.qual) $("profile-panel").open = true;
-    renderProfileSummary();
 
+    const rerender = () => { pageSize = PAGE; renderAll(); };
     ["p-dob", "p-qual", "p-relax"].forEach((id) => $(id).addEventListener("change", () => {
       state.profile = { dob: $("p-dob").value, qual: $("p-qual").value, relax: $("p-relax").value };
-      save(); renderProfileSummary(); renderAll();
+      save(); rerender();
     }));
-    ["f-eligible", "f-closed", "f-drafts", "f-sort", "f-category"].forEach((id) => $(id).addEventListener("change", () => {
-      state.filters = { eligible: $("f-eligible").checked, closed: $("f-closed").checked,
-        drafts: $("f-drafts").checked, sort: $("f-sort").value };
-      save(); renderAll();
-    }));
-    $("f-search").addEventListener("input", () => { pageSize = PAGE; renderAll(); });
-    ["f-eligible", "f-closed", "f-drafts", "f-sort", "f-category"].forEach((id) =>
-      $(id).addEventListener("change", () => { pageSize = PAGE; }, true));
-    document.addEventListener("click", (e) => {
-      if (e.target.id === "show-more") { pageSize += PAGE; renderAll(); }
-    });
-    $("toggle-removed").addEventListener("click", () => {
-      $("removed-list").hidden = !$("removed-list").hidden; renderAll();
-    });
+    ["f-closed", "f-drafts", "f-sort", "f-category"].forEach((id) =>
+      $(id).addEventListener("change", () => { saveFilters(); rerender(); }));
+    let t;
+    $("f-search").addEventListener("input", () => { clearTimeout(t); t = setTimeout(rerender, 150); });
 
     document.addEventListener("click", (e) => {
+      const chip = e.target.closest(".fchip");
+      if (chip) {
+        if (chip.dataset.field) { F.field = chip.dataset.field; if (F.field !== "engg") F.branches = []; }
+        if (chip.dataset.branch !== undefined) {
+          const b = chip.dataset.branch;
+          if (!b) F.branches = [];
+          else F.branches = F.branches.includes(b) ? F.branches.filter((x) => x !== b) : [...F.branches, b];
+        }
+        if (chip.dataset.toggle) {
+          F[chip.dataset.toggle] = !F[chip.dataset.toggle];
+          if (chip.dataset.toggle === "eligible" && F.eligible && !state.profile.qual && !state.profile.dob)
+            $("more-filters").open = true;
+        }
+        saveFilters(); rerender();
+        return;
+      }
+      if (e.target.id === "show-more") { pageSize += PAGE; renderAll(); return; }
+      if (e.target.id === "clear-filters") {
+        Object.assign(F, { branches: [], anyGrad: false, unspecified: true, eligible: false, week: false, onlyNew: false });
+        $("f-search").value = ""; $("f-category").value = "";
+        saveFilters(); rerender();
+        return;
+      }
+      if (e.target.id === "toggle-removed") { $("removed-list").hidden = !$("removed-list").hidden; renderAll(); return; }
+
       const b = e.target.closest("button[data-act]");
       if (!b) return;
       const id = b.dataset.id;
       if (b.dataset.act === "fill") {
         toggleIn(state.filled, id);
         const job = JOBS.find((j) => j.id === id);
-        if (job && job.draft && isFilled(id)) state.savedDrafts[id] = job;
+        if (job && job.draft && isFilled(id)) { const { _f, ...copy } = job; state.savedDrafts[id] = copy; }
         if (!isFilled(id)) delete state.savedDrafts[id];
       }
       if (b.dataset.act === "remove") { toggleIn(state.removed, id); state.filled = state.filled.filter((x) => x !== id); }
       if (b.dataset.act === "restore") toggleIn(state.removed, id);
-      save(); route();
+      save();
+      // Re-render but keep the scroll position and the number of jobs shown.
+      const y = window.scrollY;
+      route();
+      window.scrollTo(0, y);
     });
 
-    window.addEventListener("hashchange", route);
+    window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
 
-    // Footer info
+    // Header + footer info
     const fetched = FEED.fetchedAt ? new Date(FEED.fetchedAt) : null;
     const stale = fetched && Date.now() - fetched > 2 * DAY;
+    if (fetched) {
+      const hrs = Math.round((Date.now() - fetched) / 3600000);
+      $("updated").textContent = `Updated ${hrs < 1 ? "just now" : hrs < 48 ? `${hrs}h ago` : fmt(fetched)}`;
+    }
     $("data-info").innerHTML =
-      `${CURATED.length} checked jobs (edited ${esc(fmt(window.JOBS_DATA && window.JOBS_DATA.lastEdited))})` +
-      ` · ${DRAFTS.length} auto-added from news` +
-      ` · News fetched ${fetched ? esc(fetched.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })) : "never"}` +
+      `${CURATED.length} hand-checked jobs · ${DRAFTS.length.toLocaleString("en-IN")} auto-added` +
+      ` · Data fetched ${fetched ? esc(fetched.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })) : "never"}` +
       (stale ? ` <span class="warn">(old, run npm run fetch)</span>` : "");
 
     renderHeadlines();

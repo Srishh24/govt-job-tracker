@@ -2,65 +2,80 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Govt Job Tracker</title>
-  <meta name="theme-color" content="#1f4e8c">
+  <meta name="theme-color" content="#173f73">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
   <meta http-equiv="Cache-Control" content="no-cache">
-  <link rel="stylesheet" href="css/style.css?v=3">
+  <link rel="stylesheet" href="css/style.css?v=4">
 </head>
 <body>
   <header class="top">
-    <h1>Govt Job Tracker</h1>
-    <nav class="tabs">
-      <a href="#all" id="tab-all">All jobs <span class="count" id="count-all"></span></a>
-      <a href="#mine" id="tab-mine">My forms <span class="count" id="count-mine"></span></a>
-    </nav>
+    <div class="top-inner">
+      <div class="brand">
+        <h1>Govt Job Tracker</h1>
+        <span class="updated" id="updated"></span>
+      </div>
+      <nav class="tabs">
+        <a href="#all" id="tab-all">Jobs <span class="count" id="count-all"></span></a>
+        <a href="#mine" id="tab-mine">My forms <span class="count" id="count-mine"></span></a>
+      </nav>
+    </div>
   </header>
 
   <main>
     <!-- ALL JOBS -->
     <section id="view-all" hidden>
-      <details class="panel" id="profile-panel">
-        <summary>My details <span class="muted" id="profile-summary"></span></summary>
-        <div class="profile-grid">
-          <label>Date of birth <input type="date" id="p-dob"></label>
-          <label>Highest qualification
-            <select id="p-qual">
-              <option value="">Not set</option>
-              <option>10th</option>
-              <option>12th</option>
-              <option>Diploma</option>
-              <option>Graduate</option>
-              <option>Post Graduate</option>
-            </select>
-          </label>
-          <label>Age relaxation (years)
-            <select id="p-relax">
-              <option value="0">None (General / EWS)</option>
-              <option value="3">3 (OBC)</option>
-              <option value="5">5 (SC / ST)</option>
-              <option value="10">10 (PwBD)</option>
-            </select>
-          </label>
+      <div class="toolbar">
+        <div class="search-wrap">
+          <input type="search" id="f-search" placeholder="Search: JE, civil, railway, Delhi…" autocomplete="off">
         </div>
-        <p class="muted small">Saved only in this browser. Used to hide jobs you can't apply for.</p>
-      </details>
 
-      <div class="filters">
-        <input type="search" id="f-search" placeholder="Search jobs, e.g. railway, clerk, Delhi">
-        <select id="f-category"><option value="">All categories</option></select>
-        <select id="f-sort">
-          <option value="closing">Closing soonest</option>
-          <option value="newest">Newest first</option>
-        </select>
-        <label class="check"><input type="checkbox" id="f-eligible"> Only jobs I'm eligible for</label>
-        <label class="check"><input type="checkbox" id="f-closed"> Show closed forms</label>
-        <label class="check"><input type="checkbox" id="f-drafts" checked> Show auto-added jobs</label>
+        <div class="chip-row" id="field-chips" role="group" aria-label="Field"></div>
+        <div class="chip-row" id="quick-chips" role="group" aria-label="Quick filters"></div>
+
+        <details class="more" id="more-filters">
+          <summary>More filters &amp; my details <span class="muted" id="more-summary"></span></summary>
+          <div class="more-grid">
+            <label>Category <select id="f-category"><option value="">All categories</option></select></label>
+            <label>Sort by
+              <select id="f-sort">
+                <option value="closing">Last date (soonest first)</option>
+                <option value="newest">Newest first</option>
+                <option value="posts">Most posts</option>
+              </select>
+            </label>
+            <label>Date of birth <input type="date" id="p-dob"></label>
+            <label>Highest qualification
+              <select id="p-qual">
+                <option value="">Not set</option>
+                <option>10th</option>
+                <option>12th</option>
+                <option>Diploma</option>
+                <option>Graduate</option>
+                <option>Post Graduate</option>
+              </select>
+            </label>
+            <label>Age relaxation
+              <select id="p-relax">
+                <option value="0">None (General / EWS)</option>
+                <option value="3">3 years (OBC)</option>
+                <option value="5">5 years (SC / ST)</option>
+                <option value="10">10 years (PwBD)</option>
+              </select>
+            </label>
+          </div>
+          <div class="more-checks">
+            <label class="check"><input type="checkbox" id="f-closed"> Show closed forms</label>
+            <label class="check"><input type="checkbox" id="f-drafts" checked> Show auto-added jobs</label>
+          </div>
+          <p class="muted small">Your details stay in this browser. They're used by the "Eligible for me" filter.</p>
+        </details>
       </div>
 
+      <div class="summary" id="summary"></div>
       <div id="job-list"></div>
       <p class="center"><button class="link" id="toggle-removed" hidden></button></p>
       <div id="removed-list" hidden></div>
@@ -74,21 +89,22 @@
 
     <!-- MY FORMS -->
     <section id="view-mine" hidden>
-      <p class="muted small">Forms you've filled. The nearest exam is at the top.</p>
+      <p class="muted small intro">Forms you've filled, nearest exam first.</p>
       <div id="mine-list"></div>
     </section>
   </main>
 
   <footer class="muted small">
     <span id="data-info"></span>
-    · Details are collected from public notices and news, so check the official site before acting.
+    · Details are collected automatically from public notices and news, so check the official site before acting.
   </footer>
 
-  <script src="data/jobs.js?v=3"></script>
+  <script src="data/jobs.js?v=4"></script>
   <script>
     // feed.js changes every few hours, so always ask for the newest copy.
     document.write('<script src="data/feed.js?t=' + Date.now() + '"><\/script>');
   </script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/fields.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
