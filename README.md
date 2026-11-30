@@ -3,7 +3,7 @@
 A simple two-page site for tracking Indian government job notifications.
 
 - **All jobs**: open forms with start/end dates, exam date, exam stages, salary, eligibility and work description. Tick **Mark as filled** or hide with **Not for me**. Set your date of birth and qualification under *My details* to hide jobs you can't apply for.
-- **Saved**: jobs you bookmarked to think about.
+- **Maybe**: jobs you're unsure about (tap the bookmark). Each one shows an eligibility and deadline checklist, selection rounds, exam pattern, vacancies, fee, important dates, documents, how to apply, links to the notification PDF, and your own notes.
 - **My forms**: only the forms you filled, with an exam countdown and a timeline (form → admit card → exam → result), nearest exam first, with syllabus, study material and updates (admit card, result, exam date news).
 
 Ticks, removals and your details are saved in your own browser, so each friend has their own list.
@@ -21,6 +21,7 @@ Or just double-click `index.html`. Run `npm run fetch` any time to refresh news 
 | File | What | Updated by |
 |---|---|---|
 | `data/jobs.js` | The job list with dates, salary, eligibility, syllabus, notes | You, by hand (copy a block, edit it) |
+| `data/details/*.json` | Long sections for each job (rounds, exam pattern, fee, dates…), loaded by the Maybe page | `npm run fetch` (automatic) |
 | `data/feed.js` | Auto-added jobs, headlines and per-exam updates | `npm run fetch` (automatic, every 6 hours on GitHub) |
 
 Most auto-added jobs come from FreeJobAlert's full list of open notifications (about 1,500+ at a time). The script opens each job's page once to read salary, age limit, qualification, fee and selection process, and remembers the result, so later runs only read new jobs (up to 400 per run; set `DETAIL_LIMIT` to change).

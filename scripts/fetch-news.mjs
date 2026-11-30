@@ -2,7 +2,7 @@
 // from job-site RSS feeds and Google News RSS, and writes them to data/feed.js for the website.
 // Run with: npm run fetch   (needs Node 18+, no extra packages)
 
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, unlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import vm from "node:vm";
@@ -475,11 +475,97 @@ function parseDetailPage(html) {
       !/whatsapp|telegram|instagram|facebook|\bfollow\b|\bshare\b|copy link|subscribe|google news/i.test(p) &&
       /recruit|notification|post|vacanc|invit|applica/i.test(p));
   if (intro) d.intro = intro.slice(0, 320);
+  d.extra = parseSections(article);
   return d;
 }
 
+// ---------- long-form sections for the "Maybe" page (stored in data/details/<id>.json) ----------
+const SECTION_KINDS = [
+  ["rounds", /select|shortlist|how will .* select|interview/i],
+  ["pattern", /exam pattern|scheme of (?:exam|examination)|pattern of|cbt|written (?:test|exam)/i],
+  ["syllabus", /syllabus/i],
+  ["vacancies", /vacanc|post[- ]wise|posts? details|department[- ]wise|category[- ]wise/i],
+  ["eligibility", /who can apply|eligib|qualification|experience/i],
+  ["cannot", /who cannot apply|not eligible/i],
+  ["age", /age limit|age relaxation/i],
+  ["pay", /pay|salary|stipend|remuneration|emolument/i],
+  ["fee", /application fee|\bfee\b/i],
+  ["dates", /important dates/i],
+  ["apply", /how to apply|apply online|application process|where and how/i],
+  ["documents", /documents?|enclos/i],
+  ["notes", /important (?:instructions|conditions)|other points|terms|service bond|instructions/i],
+];
+const SKIP_SECTION = /faq|important links|official source|about |overview|quick summary|key points|at a glance|notification pdf|related|latest|telegram|whatsapp/i;
+
+function tableRows(html) {
+  return (html.match(/<tr[\s\S]*?<\/tr>/gi) || []).slice(0, 25)
+    .map((r) => [...r.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => clean(c[1]).slice(0, 140)))
+    .filter((r) => r.some(Boolean) && !r.some((c) => /whatsapp|telegram|download app/i.test(c)));
+}
+
+function parseSections(article) {
+  const out = { sections: [], links: [] };
+  const end = article.search(/<h2[^>]*>[^<]*(?:faq|related (?:posts|jobs))/i);
+  const main = end > 0 ? article.slice(0, end) : article;
+
+  // Useful links from the "Important Links" table.
+  const linksAt = article.search(/<h2[^>]*>[^<]*important links/i);
+  if (linksAt >= 0) {
+    const t = (article.slice(linksAt).match(/<table[\s\S]*?<\/table>/i) || [""])[0];
+    for (const r of t.match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+      const label = clean((r.match(/<td[^>]*>([\s\S]*?)<\/td>/i) || [])[1] || "");
+      const href = (r.match(/href="(https?:[^"]+)"/i) || [])[1];
+      if (href && label && !/whatsapp|telegram|app|instagram|youtube|freejobalert/i.test(label + href))
+        out.links.push({ label: label.slice(0, 60), url: href });
+    }
+  }
+
+  const parts = main.split(/<h2[^>]*>/i).slice(1);
+  for (const part of parts) {
+    const close = part.search(/<\/h2>/i);
+    if (close < 0) continue;
+    const heading = clean(part.slice(0, close)).replace(/&ndash;/g, "–");
+    if (!heading || SKIP_SECTION.test(heading)) continue;
+    const kind = (SECTION_KINDS.find(([, re]) => re.test(heading)) || [])[0];
+    if (!kind) continue;
+    const body = part.slice(close).replace(/<div class="fja-h2-ad[\s\S]*?<\/div><\/div>/gi, "");
+    const sec = { kind, heading: heading.slice(0, 90), items: [], tables: [], subs: [] };
+    // Sub-headings (h3) are kept as labels, e.g. "CBT Exam Pattern" or a post name.
+    for (const m of body.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/gi)) sec.subs.push(clean(m[1]).slice(0, 90));
+    for (const m of body.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)) {
+      const t = clean(m[1]);
+      if (t && t.length < 400) sec.items.push(t);
+    }
+    if (!sec.items.length) {
+      for (const m of body.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)) {
+        const t = clean(m[1]);
+        if (t.length > 20 && !/whatsapp|telegram|follow/i.test(t)) sec.items.push(t.slice(0, 500));
+      }
+    }
+    for (const t of (body.match(/<table[\s\S]*?<\/table>/gi) || []).slice(0, 3)) {
+      const rows = tableRows(t);
+      if (rows.length > 1) sec.tables.push(rows);
+    }
+    sec.items = sec.items.slice(0, 14);
+    if (sec.items.length || sec.tables.length) out.sections.push(sec);
+  }
+  return out;
+}
+
+// Bump when the page parser changes, so every job page is read again once.
+const DETAILS_VERSION = 2;
+const DETAILS_DIR = path.join(root, "data", "details");
+const pendingExtra = new Map();
+
 function applyDetails(job, d) {
-  const j = { ...job, detailsFetched: true };
+  const j = { ...job, detailsFetched: true, detailsV: DETAILS_VERSION };
+  if (d.extra && (d.extra.sections.length || d.extra.links.length)) {
+    pendingExtra.set(job.id, d.extra);
+    j.hasExtra = true;
+    const rounds = d.extra.sections.find((s) => s.kind === "rounds");
+    if ((!j.examLevels || !j.examLevels.length) && rounds && rounds.items.length && rounds.items.length <= 8)
+      j.examLevels = rounds.items.filter((x) => x.length <= 60).slice(0, 6);
+  }
   if (d.salary) j.salary = d.salary;
   if (d.formStart) j.formStart = d.formStart;
   if (d.formEnd && !j.formEnd) j.formEnd = d.formEnd;
@@ -500,12 +586,13 @@ function applyDetails(job, d) {
 }
 
 const DETAIL_FIELDS = ["salary", "formStart", "formEnd", "examDate", "examDateText", "examLevels", "minQualification",
-  "ageMin", "ageMax", "eligibility", "description", "officialSite", "detailsFetched"];
+  "ageMin", "ageMax", "eligibility", "description", "officialSite", "detailsFetched", "detailsV", "hasExtra"];
 
 // Fill details for jobs that don't have them yet, newest first, up to DETAIL_LIMIT pages per run.
 async function fillDetails(jobs, previousById, errors) {
   for (const [i, j] of jobs.entries()) {
     const p = previousById.get(j.id);
+    // Keep the old details even when they're due for a re-read, so nothing goes blank meanwhile.
     if (p && p.detailsFetched) {
       const keepEnd = j.formEnd;
       for (const f of DETAIL_FIELDS) if (p[f] !== undefined) j[f] = p[f];
@@ -515,8 +602,10 @@ async function fillDetails(jobs, previousById, errors) {
   }
   const todo = jobs
     .map((j, i) => ({ j, i }))
-    .filter(({ j }) => !j.detailsFetched && /^https?:\/\//.test(j.officialLink) && !/news\.google\.com/.test(j.officialLink))
-    .sort((a, b) => Date.parse(b.j.addedOn) - Date.parse(a.j.addedOn))
+    .filter(({ j }) => (!j.detailsFetched || j.detailsV !== DETAILS_VERSION) &&
+      /^https?:\/\//.test(j.officialLink) && !/news\.google\.com/.test(j.officialLink))
+    // Never-read jobs first, then the newest.
+    .sort((a, b) => (a.j.detailsFetched ? 1 : 0) - (b.j.detailsFetched ? 1 : 0) || Date.parse(b.j.addedOn) - Date.parse(a.j.addedOn))
     .slice(0, DETAIL_LIMIT);
   let done = 0, failed = 0;
   async function worker() {
@@ -614,6 +703,17 @@ async function main() {
   // 3. Read job pages for salary, age, selection process, exam date.
   const prevById = new Map(prevDrafts.map((d) => [d.id, d]));
   const filledNow = await fillDetails(drafts, prevById, errors);
+
+  // Long-form details (selection rounds, exam pattern, syllabus...) go in one small file per job,
+  // loaded only when someone opens that job on the "Maybe" page.
+  await mkdir(DETAILS_DIR, { recursive: true });
+  for (const [id, extra] of pendingExtra) {
+    await writeFile(path.join(DETAILS_DIR, `${id}.json`), JSON.stringify(extra));
+  }
+  const keepIds = new Set(drafts.filter((d) => d.hasExtra).map((d) => `${d.id}.json`));
+  for (const f of await readdir(DETAILS_DIR)) {
+    if (f.endsWith(".json") && !keepIds.has(f)) await unlink(path.join(DETAILS_DIR, f));
+  }
   drafts.sort((a, b) => Date.parse(b.addedOn) - Date.parse(a.addedOn));
   drafts.splice(MAX_DRAFTS);
 

@@ -10,7 +10,7 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
   <meta http-equiv="Cache-Control" content="no-cache">
-  <link rel="stylesheet" href="css/style.css?v=5">
+  <link rel="stylesheet" href="css/style.css?v=6">
 </head>
 <body>
   <header class="top">
@@ -24,7 +24,7 @@
       </a>
       <nav class="tabs" id="top-tabs">
         <a href="#all" data-view="all">Jobs</a>
-        <a href="#saved" data-view="saved">Saved <span class="count" data-count="saved"></span></a>
+        <a href="#saved" data-view="saved">🤔 Maybe <span class="count" data-count="saved"></span></a>
         <a href="#mine" data-view="mine">My forms <span class="count" data-count="mine"></span></a>
       </nav>
     </div>
@@ -96,11 +96,15 @@
       </details>
     </section>
 
-    <!-- SAVED -->
+    <!-- MAYBE (stored as "saved") -->
     <section id="view-saved" hidden>
       <div class="page-head">
-        <h2>🔖 Saved for later</h2>
-        <p class="muted">Jobs you're thinking about. Mark them as filled once you apply.</p>
+        <h2>🤔 Maybe</h2>
+        <p class="muted">Jobs you're not sure about yet. Everything you need to decide is here: rounds, exam pattern, syllabus, fee and who can apply.</p>
+      </div>
+      <div class="seg" id="maybe-sort" role="group" aria-label="Sort">
+        <button data-msort="closing" class="on">Closing first</button>
+        <button data-msort="added">Recently added</button>
       </div>
       <div id="saved-list"></div>
     </section>
@@ -120,7 +124,7 @@
   <!-- Bottom navigation (phones) -->
   <nav class="bottom-nav" id="bottom-nav">
     <a href="#all" data-view="all"><span class="ico">🔍</span>Jobs</a>
-    <a href="#saved" data-view="saved"><span class="ico">🔖</span>Saved<span class="count" data-count="saved"></span></a>
+    <a href="#saved" data-view="saved"><span class="ico">🤔</span>Maybe<span class="count" data-count="saved"></span></a>
     <a href="#mine" data-view="mine"><span class="ico">📝</span>My forms<span class="count" data-count="mine"></span></a>
   </nav>
 
@@ -135,12 +139,12 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <button class="to-top" id="to-top" aria-label="Back to top" hidden>↑</button>
 
-  <script src="data/jobs.js?v=5"></script>
+  <script src="data/jobs.js?v=6"></script>
   <script>
     // feed.js changes every few hours, so always ask for the newest copy.
     document.write('<script src="data/feed.js?t=' + Date.now() + '"><\/script>');
   </script>
-  <script src="js/fields.js?v=5"></script>
-  <script src="js/app.js?v=5"></script>
+  <script src="js/fields.js?v=6"></script>
+  <script src="js/app.js?v=6"></script>
 </body>
 </html>

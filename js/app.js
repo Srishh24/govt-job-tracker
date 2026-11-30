@@ -13,7 +13,7 @@
 
   // ---------- storage ----------
   const state = Object.assign(
-    { filled: [], removed: [], saved: [], filledOn: {}, profile: {}, filters: {}, lastVisit: null, savedDrafts: {} },
+    { filled: [], removed: [], saved: [], filledOn: {}, notes: {}, profile: {}, filters: {}, lastVisit: null, savedDrafts: {} },
     safeParse(localStorage.getItem(STORE_KEY))
   );
   ["filled", "removed", "saved"].forEach((k) => { if (!Array.isArray(state[k])) state[k] = []; });
@@ -159,7 +159,7 @@
   function bookmarkBtn(job) {
     const on = isSaved(job.id);
     return `<button class="icon-btn ${on ? "on" : ""}" data-act="save" data-id="${esc(job.id)}"
-      aria-label="${on ? "Remove from saved" : "Save for later"}" title="${on ? "Saved" : "Save for later"}">${BOOKMARK}</button>`;
+      aria-label="${on ? "Remove from Maybe" : "Add to Maybe"}" title="${on ? "In Maybe" : "Not sure? Add to Maybe"}">${BOOKMARK}</button>`;
   }
 
   function jobCard(job, i = 0, { removedView = false } = {}) {
@@ -304,7 +304,7 @@
       <div class="tiles">
         <button class="tile ${F.week ? "on" : ""}" data-toggle="week"><b>${fmtNum(week)}</b><span>Closing this week</span></button>
         <button class="tile ${F.onlyNew ? "on" : ""}" data-toggle="onlyNew"><b>${fmtNum(fresh)}</b><span>New since last visit</span></button>
-        <a class="tile" href="#saved" style="text-decoration:none"><b>${state.saved.length}</b><span>Saved for later</span></a>
+        <a class="tile" href="#saved" style="text-decoration:none"><b>${state.saved.length}</b><span>In Maybe</span></a>
         <a class="tile" href="#mine" style="text-decoration:none"><b>${state.filled.length}</b><span>Forms filled</span></a>
       </div>`;
   }
@@ -445,7 +445,7 @@
       ${job.draft ? `<div class="note">${job.via ? `Collected automatically from ${esc(job.via)}.` : "Read from a news headline."} Confirm on the official notification before applying.</div>` : ""}
       <div class="sheet-actions">
         <button class="btn primary ${filled ? "on" : ""}" data-act="fill" data-id="${esc(id)}">${filled ? "✓ Filled" : "Mark as filled"}</button>
-        <button class="btn ${saved ? "soft" : ""}" data-act="save" data-id="${esc(id)}">${saved ? "🔖 Saved" : "🔖 Save"}</button>
+        <button class="btn ${saved ? "soft" : ""}" data-act="save" data-id="${esc(id)}">${saved ? "🤔 In Maybe" : "🤔 Maybe"}</button>${saved ? `<a class="btn soft" href="#saved" data-goto-maybe="${esc(id)}">Compare &amp; decide →</a>` : ""}
         ${official ? `<a class="btn" href="${safeUrl(official)}" target="_blank" rel="noopener">Official site ↗</a>` : ""}
         ${job.draft ? `<a class="btn" href="${safeUrl(job.officialLink)}" target="_blank" rel="noopener">${job.via ? "Full details ↗" : "Read news ↗"}</a>` : ""}
       </div>`;
@@ -461,13 +461,157 @@
     document.body.classList.remove("sheet-open");
   }
 
-  // ---------- SAVED view ----------
+  // ---------- MAYBE view (jobs you're deciding on; stored in state.saved) ----------
+  const extraCache = new Map();   // id -> Promise of the long-form details
+  function loadExtra(job) {
+    if (!job.hasExtra) return Promise.resolve(null);
+    if (!extraCache.has(job.id)) {
+      extraCache.set(job.id, fetch(`data/details/${encodeURIComponent(job.id)}.json?v=${encodeURIComponent(FEED.fetchedAt || "")}`)
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null));
+    }
+    return extraCache.get(job.id);
+  }
+
+  const SECTION_META = {
+    rounds: ["🪜", "Selection rounds"], pattern: ["🧮", "Exam pattern"], syllabus: ["📚", "Syllabus"],
+    vacancies: ["👥", "Vacancies"], eligibility: ["🎓", "Who can apply"], cannot: ["🚫", "Who cannot apply"],
+    age: ["🎂", "Age limit"], pay: ["💰", "Pay"], fee: ["💳", "Application fee"], dates: ["📅", "Important dates"],
+    apply: ["📝", "How to apply"], documents: ["📎", "Documents needed"], notes: ["⚠️", "Things to note"],
+  };
+  const SECTION_ORDER = ["rounds", "pattern", "syllabus", "eligibility", "cannot", "age", "vacancies", "pay", "fee", "dates", "documents", "apply", "notes"];
+
+  function tableHtml(rows) {
+    const [head, ...body] = rows;
+    return `<div class="tbl-wrap"><table class="tbl"><thead><tr>${head.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+      <tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  }
+
+  // Sections from the job page, plus anything hand-entered in data/jobs.js.
+  function buildSections(job, extra) {
+    const map = {};
+    for (const s of (extra && extra.sections) || []) (map[s.kind] = map[s.kind] || []).push(s);
+    if ((job.syllabus || []).length && !map.syllabus)
+      map.syllabus = [{ items: job.syllabus.map((s) => `${s.stage}: ${s.topics.join(", ")}`), tables: [], subs: [] }];
+    if ((job.examLevels || []).length && !map.rounds)
+      map.rounds = [{ items: job.examLevels, tables: [], subs: [] }];
+    if ((job.materials || []).length)
+      map.materials = [{ links: job.materials, items: [], tables: [], subs: [] }];
+    return map;
+  }
+
+  function sectionHtml(kind, list, open) {
+    const [icon, label] = kind === "materials" ? ["📖", "Study material"] : SECTION_META[kind];
+    const body = list.map((s) => `
+      ${s.subs && s.subs.length && s.subs.length <= 4 ? `<p class="muted small">${s.subs.map(esc).join(" · ")}</p>` : ""}
+      ${s.items.length ? `<ul class="syllabus">${s.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${(s.tables || []).map(tableHtml).join("")}
+      ${(s.links || []).map((m) => `<p><a href="${safeUrl(m.url)}" target="_blank" rel="noopener">${esc(m.label)} ↗</a></p>`).join("")}`).join("");
+    return `<details class="acc" ${open ? "open" : ""}><summary>${icon} ${esc(label)}</summary>${body}</details>`;
+  }
+
+  // Round names for the visual stepper, from the "Selection rounds" section or the job's stages.
+  function roundNames(job, map) {
+    const src = (map.rounds && map.rounds[0] && map.rounds[0].items) || job.examLevels || [];
+    const short = src.filter((x) => x.length <= 70 && !/^(the|candidates|selection will|all candidates|merit)/i.test(x));
+    return (short.length ? short : src.length === 1 ? src : []).slice(0, 6)
+      .map((x) => x.replace(/\s*\(.*?\)\s*/g, " ").replace(/[.;]$/, "").trim().slice(0, 40));
+  }
+
+  function checkRow(ok, text) {
+    const icon = ok === true ? "✅" : ok === false ? "❌" : "❔";
+    return `<li class="${ok === false ? "bad" : ok === true ? "good" : ""}"><span>${icon}</span>${text}</li>`;
+  }
+
+  function decisionHtml(job, extra) {
+    const st = formStatus(job);
+    const el = eligibility(job);
+    const map = buildSections(job, extra);
+    const rounds = roundNames(job, map);
+    const feeSec = map.fee && map.fee[0];
+    const feeTxt = (/Fee: ([^.]+)/.exec(job.eligibility || "") || [])[1] ||
+      (feeSec && feeSec.tables[0] && feeSec.tables[0].slice(1, 3).map((r) => `${r[0]}: ${r[r.length - 1]}`).join(" · ")) ||
+      (feeSec && feeSec.items[0] && feeSec.items[0].length < 120 ? feeSec.items[0] : "");
+    const links = ((extra && extra.links) || []).slice(0, 4);
+    const profileSet = state.profile.qual || state.profile.dob;
+    const eligText = el.ok === false ? `May not be eligible: ${esc(el.reasons.join("; "))}`
+      : el.ok === true ? "Looks like you're eligible (age &amp; qualification)"
+      : profileSet ? "Couldn't fully check eligibility. Read “Who can apply”."
+      : `Add your age &amp; qualification under Jobs → More filters to check eligibility`;
+    const days = st.end;
+    const checks = [
+      checkRow(el.ok, eligText),
+      checkRow(days == null ? null : days >= 3, days == null ? "Last date not given" : days < 0 ? "Form has closed" :
+        `${days === 0 ? "Last day today" : `${days} day${days === 1 ? "" : "s"} left`} to apply (${fmt(job.formEnd)})`),
+      checkRow(shortSalary(job.salary) ? true : null, `Salary: ${esc(shortSalary(job.salary) || "not given")}`),
+      checkRow(job.vacancies ? true : null, job.vacancies ? `${fmtNum(job.vacancies)} post${job.vacancies === 1 ? "" : "s"}` : "Number of posts not given"),
+      feeTxt ? checkRow(null, `Fee: ${esc(feeTxt.slice(0, 120))}`) : "",
+      checkRow(rounds.length || map.rounds ? true : null, rounds.length ? `${rounds.length} selection round${rounds.length === 1 ? "" : "s"}`
+        : map.rounds ? "Selection process explained below" : "Selection rounds not given"),
+    ].join("");
+    const stepper = rounds.length ? `<div class="rounds">${rounds.map((r, i) =>
+      `<div class="round"><b>${i + 1}</b><span>${esc(r)}</span></div>`).join(`<i class="arrow">→</i>`)}</div>` : "";
+    const order = [...SECTION_ORDER, "materials"].filter((k) => map[k]);
+    const sections = order.map((k, i) => sectionHtml(k, map[k], i < 2 && (k === "rounds" || k === "pattern"))).join("");
+    return `
+      <ul class="checklist">${checks}</ul>
+      ${stepper}
+      ${sections || `<p class="muted small">${job.hasExtra === undefined && job.draft
+        ? "Detailed sections for this job will appear after the next data refresh."
+        : "No detailed sections found for this job. Check the official notification."}</p>`}
+      <div class="link-row">
+        ${links.map((l) => `<a class="btn soft" href="${safeUrl(l.url)}" target="_blank" rel="noopener">${esc(/pdf|notification|advertisement/i.test(l.label) ? "📄 Notification PDF" : /apply/i.test(l.label) ? "📝 Apply online" : /website/i.test(l.label) ? "🌐 Official website" : l.label)} ↗</a>`).join("")}
+        ${!map.syllabus ? `<a class="btn" href="https://www.google.com/search?q=${encodeURIComponent(`${job.title.replace(/\s*\(.*?\)/g, "")} syllabus exam pattern ${new Date().getFullYear()}`)}" target="_blank" rel="noopener">🔎 Find syllabus ↗</a>` : ""}
+        ${job.draft && job.via ? `<a class="btn" href="${safeUrl(job.officialLink)}" target="_blank" rel="noopener">Full article ↗</a>` : ""}
+      </div>
+      ${!map.syllabus ? `<p class="muted small" style="margin-top:8px">The syllabus isn't on the job page. It's usually inside the notification PDF.</p>` : ""}`;
+  }
+
+  function maybeCard(job, i) {
+    const st = formStatus(job);
+    const note = (state.notes || {})[job.id] || "";
+    return `
+      <article class="card maybe-card" id="maybe-${esc(job.id)}" style="--i:${Math.min(i, 12)}">
+        <div class="card-row">
+          ${avatar(job)}
+          <div class="card-main">
+            <h3>${esc(job.title)}</h3>
+            <div class="org">${esc([job.org, job.location, job.category].filter(Boolean).join(" · "))}</div>
+          </div>
+          <span class="pill ${st.cls}">${esc(st.text)}</span>
+        </div>
+        <div class="decision" data-decision="${esc(job.id)}">
+          ${job.hasExtra ? `<div class="skeleton"></div><div class="skeleton short"></div>` : decisionHtml(job, null)}
+        </div>
+        <label class="note-box">✍️ My notes
+          <textarea data-note="${esc(job.id)}" rows="2" placeholder="e.g. Ask Rahul if he's applying · Need to check domicile rule">${esc(note)}</textarea>
+        </label>
+        <div class="decide">
+          <span class="muted small">Decided?</span>
+          <button class="btn primary" data-act="fill" data-id="${esc(job.id)}">✓ I filled it</button>
+          <button class="btn ghost" data-act="remove" data-id="${esc(job.id)}">✕ Not for me</button>
+          <button class="btn ghost push" data-act="save" data-id="${esc(job.id)}">Remove from Maybe</button>
+        </div>
+      </article>`;
+  }
+
+  let maybeSort = "closing";
   function renderSaved() {
-    const list = sortList(JOBS.filter((j) => isSaved(j.id)));
+    let list = JOBS.filter((j) => isSaved(j.id));
+    if (maybeSort === "added") list.reverse(); else list = sortList(list);
+    document.querySelectorAll("[data-msort]").forEach((b) => b.classList.toggle("on", b.dataset.msort === maybeSort));
+    $("maybe-sort").hidden = list.length < 2;
     $("saved-list").innerHTML = list.length
-      ? list.map((j, i) => jobCard(j, i)).join("")
-      : `<div class="empty"><span class="big-emoji">🔖</span><b>Nothing saved yet</b>
-          Tap the bookmark on any job to keep it here while you decide.<br><br><a class="btn soft" href="#all">Browse jobs</a></div>`;
+      ? list.map(maybeCard).join("")
+      : `<div class="empty"><span class="big-emoji">🤔</span><b>Nothing in Maybe yet</b>
+          Not sure about a job? Tap the bookmark on it. It'll show up here with the selection rounds, exam pattern,
+          syllabus, fee and who can apply, so you can decide.<br><br><a class="btn soft" href="#all">Browse jobs</a></div>`;
+    for (const job of list) {
+      if (!job.hasExtra) continue;
+      loadExtra(job).then((extra) => {
+        const box = document.querySelector(`[data-decision="${CSS.escape(job.id)}"]`);
+        if (box) box.innerHTML = decisionHtml(job, extra);
+      });
+    }
   }
 
   // ---------- MY FORMS view ----------
@@ -615,7 +759,7 @@
     if (kind === "save") {
       toggleIn(state.saved, id); keepCopy(id); save();
       const on = isSaved(id);
-      toast(on ? "🔖 Saved for later" : "Removed from saved", () => { toggleIn(state.saved, id); keepCopy(id); save(); rerenderKeepScroll(); });
+      toast(on ? "🤔 Added to Maybe" : "Removed from Maybe", () => { toggleIn(state.saved, id); keepCopy(id); save(); rerenderKeepScroll(); });
       rerenderKeepScroll();
       const fresh = document.querySelector(`.icon-btn[data-id="${CSS.escape(id)}"]`);
       if (fresh && on) fresh.classList.add("pop");
@@ -689,6 +833,16 @@
         if (chip.classList.contains("tile")) $("toolbar").scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
+      if (target.dataset.msort) { maybeSort = target.dataset.msort; renderSaved(); return; }
+      const goto = target.closest("[data-goto-maybe]");
+      if (goto) {
+        e.preventDefault();
+        const id = goto.dataset.gotoMaybe;
+        closeSheet();
+        if (location.hash !== "#saved") location.hash = "#saved";
+        setTimeout(() => { const el = document.getElementById("maybe-" + id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }, 120);
+        return;
+      }
       if (target.id === "show-more") { pageSize += PAGE; renderAll(); return; }
       if (target.id === "clear-filters") {
         Object.assign(F, { branches: [], anyGrad: false, unspecified: true, eligible: false, week: false, onlyNew: false });
@@ -702,6 +856,18 @@
       if (opener) openSheet(opener.dataset.open);
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && sheetId) closeSheet(); });
+    // Notes on Maybe jobs, saved as you type.
+    let noteTimer;
+    document.addEventListener("input", (e) => {
+      const id = e.target.dataset && e.target.dataset.note;
+      if (!id) return;
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => {
+        state.notes = state.notes || {};
+        if (e.target.value.trim()) state.notes[id] = e.target.value.slice(0, 1000); else delete state.notes[id];
+        save();
+      }, 300);
+    });
     window.addEventListener("hashchange", () => { closeSheet(); route(); window.scrollTo(0, 0); });
     window.addEventListener("scroll", () => { $("to-top").hidden = window.scrollY < 900; }, { passive: true });
     $("to-top").addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
