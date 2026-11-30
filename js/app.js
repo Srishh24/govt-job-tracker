@@ -37,7 +37,13 @@
   }
 
   // ---------- helpers ----------
-  const $ = (id) => document.getElementById(id);
+  // A missing element (e.g. an old cached index.html) must not stop the whole page from rendering.
+  const dummy = () => {
+    const el = document.createElement("div");
+    el.checked = true; el.value = "";
+    return el;
+  };
+  const $ = (id) => document.getElementById(id) || dummy();
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -370,5 +376,12 @@
     route();
   }
 
-  init();
+  try {
+    init();
+  } catch (e) {
+    console.error(e);
+    const list = document.getElementById("job-list");
+    if (list) list.innerHTML = `<div class="empty">Something went wrong loading the jobs. Try refreshing the page.
+      <div class="small">${esc(e.message)}</div></div>`;
+  }
 })();

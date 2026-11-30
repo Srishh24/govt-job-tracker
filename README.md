@@ -20,7 +20,9 @@ Or just double-click `index.html`. Run `npm run fetch` any time to refresh news 
 | File | What | Updated by |
 |---|---|---|
 | `data/jobs.js` | The job list with dates, salary, eligibility, syllabus, notes | You, by hand (copy a block, edit it) |
-| `data/feed.js` | News headlines and per-exam updates from Google News RSS | `npm run fetch` (automatic) |
+| `data/feed.js` | Auto-added jobs, headlines and per-exam updates | `npm run fetch` (automatic, every 6 hours on GitHub) |
+
+`npm run fetch` reads about 38 sources: RSS feeds from FreeJobAlert, GovtJobsAlert, RojgarResult, IndGovtJobs, Jobriya and Times of India; Google News searches restricted to SarkariResult, SarkariExam, Adda247, Jagran Josh, Testbook, CareerPower, NDTV, StudyIQ, Majhi Naukri, Careers360, Bankersadda, Hindustan Times, Indian Express, News18 and PW; and topic searches (railway, bank, SSC/UPSC, state PSC, police, defence, teaching, health, PSU, apprentice, high court). Edit `SITE_FEEDS`, `GOOGLE_SITES` or `TOPIC_QUERIES` in `scripts/fetch-news.mjs` to change them.
 
 New notifications also become **Auto-added** job cards (dashed border). The fetch script reads the organisation, number of posts and any dates mentioned in the headline. Salary, eligibility and syllabus say "Not added yet". To give a job full details, add it to `data/jobs.js` with a `newsQuery`; the auto-added card for it then stops appearing. Auto-added cards drop off after their last date passes, or after 30 days without news. If you marked one as filled, your browser keeps a copy on *My forms*.
 

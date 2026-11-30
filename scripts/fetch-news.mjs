@@ -1,5 +1,5 @@
 // Pulls recent government-job headlines and per-exam updates (admit card, result, exam date)
-// from Google News RSS, and writes them to data/feed.js for the website to show.
+// from job-site RSS feeds and Google News RSS, and writes them to data/feed.js for the website.
 // Run with: npm run fetch   (needs Node 18+, no extra packages)
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -11,15 +11,46 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const JOBS_FILE = path.join(root, "data", "jobs.js");
 const FEED_FILE = path.join(root, "data", "feed.js");
 
-const HEADLINE_QUERIES = [
-  "recruitment 2026 notification out apply online",
+// ---------- sources ----------
+// Job sites that publish their own RSS feed (read directly).
+const SITE_FEEDS = [
+  { name: "FreeJobAlert", url: "https://www.freejobalert.com/feed/" },
+  { name: "GovtJobsAlert", url: "https://www.govtjobsalert.in/feed/" },
+  { name: "RojgarResult", url: "https://www.rojgarresult.com/feed/" },
+  { name: "IndGovtJobs", url: "https://www.indgovtjobs.in/feeds/posts/default?alt=rss" },
+  { name: "Jobriya", url: "https://www.jobriya.in/feed/" },
+  { name: "Times of India", url: "https://timesofindia.indiatimes.com/rssfeeds/913168846.cms" },
+];
+// Sites without a usable feed, searched through Google News.
+const GOOGLE_SITES = [
+  "sarkariresult.com", "sarkariexam.com", "freejobalert.com", "adda247.com", "jagranjosh.com",
+  "testbook.com", "careerpower.in", "ndtv.com", "studyiq.com", "majhinaukri.in", "careers360.com",
+  "bankersadda.com", "hindustantimes.com", "indianexpress.com", "news18.com", "pw.live",
+];
+// Topic searches across all of Google News.
+const TOPIC_QUERIES = [
+  "recruitment notification out apply online",
   "sarkari naukri notification apply online last date",
   "govt jobs notification released vacancies apply online",
-  "recruitment 2026 apply online posts last date",
-  "vacancy 2026 notification out posts",
+  "vacancy notification out posts apply",
+  "railway recruitment apply online posts",
+  "bank recruitment notification apply online",
+  "SSC OR UPSC notification apply online",
+  "public service commission recruitment notification",
+  "police constable recruitment notification",
+  "army OR navy OR \"air force\" recruitment apply online",
+  "teacher recruitment notification apply online",
+  "NHM OR nurse OR medical officer recruitment notification",
+  "PSU recruitment engineer trainee apply online",
+  "apprentice recruitment apply online posts",
+  "high court recruitment notification posts",
+  "bharti 2026 apply online",
 ];
+const SITE_QUERY = "(recruitment OR notification OR vacancy OR \"online form\" OR bharti)";
+
 const DRAFT_KEEP_DAYS = 30;   // drop a draft if no headline mentioned it for this long
-const MAX_DRAFTS = 60;
+const MAX_DRAFTS = 250;
+const MAX_HEADLINES = 60;
 const UPDATE_WORDS = '("admit card" OR result OR "exam date" OR "answer key" OR "city slip" OR "last date")';
 const HEADLINE_DAYS = 10;
 const JOB_NEWS_DAYS = 30;
@@ -34,7 +65,8 @@ function decode(s) {
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
-    .replace(/&amp;/g, "&").trim();
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/<[^>]+>/g, "").trim();
 }
 
 function tag(xml, name) {
@@ -42,22 +74,28 @@ function tag(xml, name) {
   return m ? decode(m[1]) : "";
 }
 
-async function fetchRss(query, tries = 3) {
-  const res = await fetch(rssUrl(query), { headers: { "User-Agent": "Mozilla/5.0" } });
+// Reads any RSS feed. `sourceName` is used when items have no <source> tag.
+async function fetchFeed(url, sourceName = "", tries = 3) {
+  const res = await fetch(url, {
+    headers: { "User-Agent": "Mozilla/5.0" },
+    signal: AbortSignal.timeout(20000),
+  });
   if (res.status === 429 && tries > 1) {        // rate limited: wait and try again
     await pause(8000);
-    return fetchRss(query, tries - 1);
+    return fetchFeed(url, sourceName, tries - 1);
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const xml = await res.text();
-  return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(([, item]) => {
-    const source = tag(item, "source");
-    let title = tag(item, "title");
+  return [...xml.matchAll(/<item[\s>]([\s\S]*?)<\/item>/g)].map(([, item]) => {
+    const source = tag(item, "source") || sourceName;
+    let title = tag(item, "title").replace(/\s+/g, " ");
     if (source && title.endsWith(` - ${source}`)) title = title.slice(0, -(source.length + 3));
     const pub = new Date(tag(item, "pubDate"));
     return { title, url: tag(item, "link"), source, date: isNaN(pub) ? null : pub.toISOString() };
-  });
+  }).filter((i) => i.title && /^https?:\/\//.test(i.url));
 }
+
+const fetchRss = (query) => fetchFeed(rssUrl(query));
 
 function recent(items, days) {
   const cutoff = Date.now() - days * 86400000;
@@ -98,11 +136,18 @@ const DATE = `(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+${MON}|${MON}\\s+(\\d{1,2})(?:st|
 const END_RE = new RegExp(`(?:till|until|upto|up to|by|before|last date(?: is| to apply)?|deadline|ends?|closes?|extended to)\\s+(?:on\\s+)?${DATE}`, "i");
 const EXAM_RE = new RegExp(`(?:exam|test|prelims)\\s+(?:on|date|from)\\s+(?:on\\s+)?${DATE}`, "i");
 const START_RE = new RegExp(`(?:from|starts?|begins?|opens?|started)\\s+(?:on\\s+|from\\s+)?${DATE}`, "i");
+// "Last Date 06-12-2026", "Last Date: 06/12/2026"
+const NUM_END_RE = /(?:last date|apply by|till|deadline)[:\s-]*(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)\b/i;
+
+function numDate(m) {
+  if (!m || +m[2] < 1 || +m[2] > 12 || +m[1] < 1 || +m[1] > 31) return null;
+  return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+}
 
 const IS_NOTIFICATION = /recruitment|notification|vacanc|bharti|apply online|online form/i;
-const NOT_NOTIFICATION = /result|admit card|hall ticket|call letter|answer key|cut ?off|syllabus|exam date|exam pattern|previous year|strategy|how to|salary|merit list|city slip|score ?card|interview schedule|expected|preparation|tips|book list|kab|kya/i;
+const NOT_NOTIFICATION = /result|admit card|hall ticket|call letter|answer key|cut ?off|syllabus|exam date|exam pattern|previous year|strategy|how to|salary|merit list|city slip|score ?card|interview schedule|expected|preparation|tips|book list|kab|kya|entrance|admission|d\.el\.ed|\bb\.ed\b/i;
 // Contract, research and one-off academic roles clutter the list, so skip them.
-const SHORT_TERM = /consultant|project (associate|assistant|fellow|scientist)|research (associate|fellow)|\bjrf\b|\bsrf\b|guest (faculty|lecturer)|walk.?in|internship|contractual|young professional|amrita|mahavidyalaya/i;
+const SHORT_TERM = /consultant|project (associate|assistant|fellow|scientist)|research (associate|fellow)|\bjrf\b|\bsrf\b|guest (faculty|lecturer)|walk.?in|\bintern(s|ship)?\b|contractual|young professional|amrita|mahavidyalaya|fellows?\b|freshers|off ?campus|hiring/i;
 const MIN_POSTS = 5;
 const GENERIC_NAME = /\b(govt|government|sarkari|latest|top|weekly|this week|today|jobs?|naukri)\b/i;
 
@@ -172,7 +217,7 @@ function draftFromHeadline(h) {
     addedOn: h.date,
     lastSeen: h.date,
     formStart: toIsoDate(t.match(START_RE), h.date),
-    formEnd: toIsoDate(t.match(END_RE), h.date),
+    formEnd: numDate(t.match(NUM_END_RE)) || toIsoDate(t.match(END_RE), h.date),
     examDate: toIsoDate(t.match(EXAM_RE), h.date),
     examDateText: "Not added yet",
     examLevels: [],
@@ -210,8 +255,14 @@ function mergeDraft(old, add) {
     officialLink: sources[0].url,
     addedOn: Date.parse(add.addedOn) < Date.parse(old.addedOn) ? add.addedOn : old.addedOn,
     lastSeen: newer ? add.lastSeen : old.lastSeen,
-    sources: sources.slice(0, 5),
+    sources: sources.slice(0, 4),
   };
+}
+
+// Whole-word match, so "UP" doesn't match "update".
+function titleHasAll(title, words) {
+  const set = new Set(title.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" "));
+  return words.length > 0 && words.every((w) => set.has(w));
 }
 
 function coveredByCurated(text, jobs) {
@@ -264,22 +315,54 @@ async function main() {
   const jobs = await loadJobs();
   const previous = await loadPreviousFeed();
   const errors = [];
+  const sourceStats = [];
 
-  let raw = [];
-  for (const q of HEADLINE_QUERIES) {
-    try { raw.push(...(await fetchRss(q))); }
-    catch (e) { errors.push(`headlines "${q}": ${e.message}`); }
+  // Everything fetched in this run, used for headlines, drafts and matching updates.
+  let pool = [];
+  async function collect(label, fn) {
+    try {
+      const items = await fn();
+      pool.push(...items);
+      sourceStats.push({ name: label, items: items.length, ok: true });
+    } catch (e) {
+      errors.push(`${label}: ${e.message}`);
+      sourceStats.push({ name: label, items: 0, ok: false });
+    }
   }
-  raw = dedupe(recent(raw, HEADLINE_DAYS)).sort(byDateDesc);
-  const headlines = raw.slice(0, 40);
+
+  await Promise.all(SITE_FEEDS.map((f) => collect(f.name, () => fetchFeed(f.url, f.name))));
+  for (const site of GOOGLE_SITES) {
+    await collect(site, () => fetchRss(`site:${site} ${SITE_QUERY} when:${HEADLINE_DAYS}d`));
+    await pause(700);
+  }
+  for (const q of TOPIC_QUERIES) {
+    await collect(`Google News: ${q}`, () => fetchRss(`${q} when:${HEADLINE_DAYS}d`));
+    await pause(700);
+  }
+
+  pool = dedupe(recent(pool, JOB_NEWS_DAYS)).sort(byDateDesc);
+  const raw = recent(pool, HEADLINE_DAYS);
+  const headlines = raw.filter((h) => IS_NOTIFICATION.test(h.title) && !NOT_NOTIFICATION.test(h.title))
+    .slice(0, MAX_HEADLINES);
 
   // If every headline request failed, keep the old drafts instead of wiping them.
   const drafts = raw.length ? buildDrafts(raw, previous.drafts, jobs) : previous.drafts || [];
 
   const jobNews = {};
-  for (const job of [...jobs, ...drafts]) {
+  // Auto-added jobs: match updates from what we already fetched (no extra requests).
+  const UPDATE_RE = /admit card|hall ticket|call letter|result|answer key|exam date|city slip|last date|extended|cut ?off|merit list|schedule/i;
+  for (const d of drafts) {
+    const words = nameWords(d.org).filter((w) => !/^\d+$/.test(w));
+    const own = new Set(d.sources.map((s) => s.title));
+    jobNews[d.id] = pool
+      .filter((i) => !own.has(i.title) && UPDATE_RE.test(i.title) && titleHasAll(i.title, words))
+      .slice(0, 6);
+  }
+
+  // Checked jobs: one targeted Google News search each.
+  for (const job of jobs) {
     if (!job.newsQuery) continue;
-    await pause(500);
+    await pause(700);
     try {
       const items = await fetchRss(`${job.newsQuery} ${UPDATE_WORDS}`);
       // Keep only headlines that mention every word of newsQuery (years and numbers ignored).
@@ -291,7 +374,7 @@ async function main() {
     }
   }
 
-  const feed = { fetchedAt: new Date().toISOString(), headlines, drafts, jobNews };
+  const feed = { fetchedAt: new Date().toISOString(), sourceStats, headlines, drafts, jobNews };
   await writeFile(
     FEED_FILE,
     "// Generated by `npm run fetch`. Do not edit by hand.\nwindow.FEED_DATA = " +
@@ -299,6 +382,8 @@ async function main() {
   );
 
   const newsCount = Object.values(jobNews).reduce((n, a) => n + a.length, 0);
+  const okSources = sourceStats.filter((s) => s.ok).length;
+  console.log(`Read ${pool.length} items from ${okSources}/${sourceStats.length} sources.`);
   console.log(`Saved ${headlines.length} headlines, ${drafts.length} auto-added jobs and ${newsCount} exam updates to data/feed.js`);
   if (errors.length) console.warn("Some requests failed:\n  " + errors.join("\n  "));
 }
