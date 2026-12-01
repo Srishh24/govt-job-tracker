@@ -37,7 +37,7 @@
   }
 
   const F = Object.assign({ field: "engg", branches: [], anyGrad: false, unspecified: true,
-    eligible: false, week: false, onlyNew: false }, state.filters);
+    eligible: false, week: false, onlyNew: false, fresher: false }, state.filters);
 
   // Anything newer than the previous visit is "New". First visit: last 3 days.
   const prevVisit = state.lastVisit ? Date.parse(state.lastVisit) : Date.now() - 3 * DAY;
@@ -151,6 +151,19 @@
     if (!s || s === "Not added yet" || s === "See notification") return null;
     return s.replace(/\s+/g, " ").replace(/^(Rs\.?|INR)\s*/i, "₹").slice(0, 60);
   }
+  // Short experience label, or null when the job page wasn't read.
+  function expLabel(job) {
+    if (job.expYears === 0) return "No experience needed";
+    if (job.expYears > 0) {
+      const y = job.expYears;
+      return `${y}+ yr${y > 1 ? "s" : ""} experience${job.expPreferred ? " (preferred)" : ""}${job.expVaries ? ", varies by post" : ""}`;
+    }
+    if (job.experience) return "Experience: see details";
+    if (job.detailsV >= 3) return "Experience not mentioned";
+    return null;
+  }
+  const needsExp = (job) => job.expYears > 0 && !job.expPreferred;
+
   function examText(job) { return job.examDateText || (job.examDate ? fmt(job.examDate) : "TBA"); }
 
   // ---------- job cards ----------
@@ -197,6 +210,7 @@
         <div class="meta">
           <span class="${salary ? "sal" : "missing"}">💰 ${esc(salary || "Salary not added")}</span>
           ${job.minQualification ? `<span>🎓 ${esc(job.minQualification)}+</span>` : ""}
+          ${expLabel(job) ? `<span class="${needsExp(job) ? "exp-need" : job.expYears === 0 ? "exp-none" : "missing"}">🧑‍💼 ${esc(expLabel(job))}</span>` : ""}
         </div>
         <div class="chips">${tags}</div>
         ${el.ok === false ? `<div class="warn small" style="margin-top:6px">⚠ May not be eligible: ${esc(el.reasons.join("; "))}</div>` : ""}
@@ -214,7 +228,7 @@
   function baseList() {
     const showClosed = $("f-closed").checked;
     const showDrafts = $("f-drafts").checked;
-    return JOBS.filter((j) => !isRemoved(j.id) &&
+    return JOBS.filter((j) => !isRemoved(j.id) && !isSaved(j.id) &&
       (showDrafts || !j.draft || isFilled(j.id)) &&
       (showClosed || formStatus(j).key !== "closed"));
   }
@@ -232,6 +246,7 @@
     if (F.eligible && eligibility(j).ok === false) return false;
     if (F.week && !inWeek(j)) return false;
     if (F.onlyNew && !isNew(j.addedOn)) return false;
+    if (F.fresher && needsExp(j)) return false;
     if (q && ![j.title, j.org, j.location, j.category, j.description, j.eligibility, j.salary,
       ...(j._f ? j._f.branches : [])].join(" ").toLowerCase().includes(q)) return false;
     return true;
@@ -285,7 +300,8 @@
     $("quick-chips").innerHTML =
       chipBtn("✅ Eligible for me", null, F.eligible, `data-toggle="eligible"`, "sub") +
       chipBtn("⏰ Closing this week", null, F.week, `data-toggle="week"`, "sub") +
-      chipBtn("✨ New since last visit", null, F.onlyNew, `data-toggle="onlyNew"`, "sub");
+      chipBtn("✨ New since last visit", null, F.onlyNew, `data-toggle="onlyNew"`, "sub") +
+      chipBtn("🧑‍🎓 No experience needed", null, F.fresher, `data-toggle="fresher"`, "sub");
   }
 
   function greeting() {
@@ -434,11 +450,13 @@
         <div class="stat"><span>Form start</span><b>${job.formStart ? fmt(job.formStart) : "Open now"}</b></div>
         <div class="stat"><span>Exam</span><b>${esc(examVal)}</b></div>
         <div class="stat"><span>Qualification</span><b>${esc(job.minQualification ? job.minQualification + "+" : "See below")}</b></div>
+        <div class="stat wide"><span>Experience</span><b>${esc(expLabel(job) || "Not added yet")}</b></div>
       </div>
       ${el.ok === false ? `<p class="warn small">⚠ You may not be eligible: ${esc(el.reasons.join("; "))}</p>` : ""}
       <dl class="facts">
         <dt>💰 Salary</dt><dd>${esc(job.salary)}</dd>
         <dt>🎓 Eligibility</dt><dd>${esc(job.eligibility)}</dd>
+        <dt>🧑‍💼 Experience</dt><dd>${esc(job.experience || expLabel(job) || "Not added yet")}</dd>
         <dt>🧰 ${job.draft && !job.via ? "Headline" : "Work"}</dt><dd>${esc(job.description)}</dd>
       </dl>
       ${ups.length ? `<h3 style="margin:16px 0 4px;font-size:14px">📣 Latest updates</h3><ul class="news">${ups.map(newsItem).join("")}</ul>` : ""}
@@ -519,7 +537,7 @@
 
   function checkRow(ok, text) {
     const icon = ok === true ? "✅" : ok === false ? "❌" : "❔";
-    return `<li class="${ok === false ? "bad" : ok === true ? "good" : ""}"><span>${icon}</span>${text}</li>`;
+    return `<li class="${ok === false ? "bad" : ok === true ? "good" : ""}"><span>${icon}</span><div>${text}</div></li>`;
   }
 
   function decisionHtml(job, extra) {
@@ -531,6 +549,7 @@
     const feeTxt = (/Fee: ([^.]+)/.exec(job.eligibility || "") || [])[1] ||
       (feeSec && feeSec.tables[0] && feeSec.tables[0].slice(1, 3).map((r) => `${r[0]}: ${r[r.length - 1]}`).join(" · ")) ||
       (feeSec && feeSec.items[0] && feeSec.items[0].length < 120 ? feeSec.items[0] : "");
+    const feeOk = feeTxt && /\d|nil|no fee|free|exempt/i.test(feeTxt) ? feeTxt : "";
     const links = ((extra && extra.links) || []).slice(0, 4);
     const profileSet = state.profile.qual || state.profile.dob;
     const eligText = el.ok === false ? `May not be eligible: ${esc(el.reasons.join("; "))}`
@@ -543,8 +562,10 @@
       checkRow(days == null ? null : days >= 3, days == null ? "Last date not given" : days < 0 ? "Form has closed" :
         `${days === 0 ? "Last day today" : `${days} day${days === 1 ? "" : "s"} left`} to apply (${fmt(job.formEnd)})`),
       checkRow(shortSalary(job.salary) ? true : null, `Salary: ${esc(shortSalary(job.salary) || "not given")}`),
+      checkRow(job.expYears === 0 ? true : needsExp(job) && !job.expVaries ? false : null,
+        `${esc(expLabel(job) || "Experience not added yet")}${job.experience && job.expYears !== 0 ? `<small class="exp-detail">${esc(job.experience)}</small>` : ""}`),
       checkRow(job.vacancies ? true : null, job.vacancies ? `${fmtNum(job.vacancies)} post${job.vacancies === 1 ? "" : "s"}` : "Number of posts not given"),
-      feeTxt ? checkRow(null, `Fee: ${esc(feeTxt.slice(0, 120))}`) : "",
+      feeOk ? checkRow(null, `Fee: ${esc(feeOk.slice(0, 120))}`) : "",
       checkRow(rounds.length || map.rounds ? true : null, rounds.length ? `${rounds.length} selection round${rounds.length === 1 ? "" : "s"}`
         : map.rounds ? "Selection process explained below" : "Selection rounds not given"),
     ].join("");
@@ -757,9 +778,18 @@
     const job = BY_ID.get(id);
     const name = job ? job.title.slice(0, 40) : "Job";
     if (kind === "save") {
+      const card = currentView() === "all" && !isSaved(id) ? btn.closest(".card") : null;
+      if (card && !card.classList.contains("leaving")) {
+        card.classList.add("leaving");
+        setTimeout(() => act("save-now", id, btn), 260);
+        return;
+      }
+      kind = "save-now";
+    }
+    if (kind === "save-now") {
       toggleIn(state.saved, id); keepCopy(id); save();
       const on = isSaved(id);
-      toast(on ? "🤔 Added to Maybe" : "Removed from Maybe", () => { toggleIn(state.saved, id); keepCopy(id); save(); rerenderKeepScroll(); });
+      toast(on ? "🤔 Moved to Maybe" : "Removed from Maybe, back in Jobs", () => { toggleIn(state.saved, id); keepCopy(id); save(); rerenderKeepScroll(); });
       rerenderKeepScroll();
       const fresh = document.querySelector(`.icon-btn[data-id="${CSS.escape(id)}"]`);
       if (fresh && on) fresh.classList.add("pop");
@@ -845,7 +875,7 @@
       }
       if (target.id === "show-more") { pageSize += PAGE; renderAll(); return; }
       if (target.id === "clear-filters") {
-        Object.assign(F, { branches: [], anyGrad: false, unspecified: true, eligible: false, week: false, onlyNew: false });
+        Object.assign(F, { branches: [], anyGrad: false, unspecified: true, eligible: false, week: false, onlyNew: false, fresher: false });
         $("f-search").value = ""; $("f-category").value = "";
         saveFilters(); rerender(); return;
       }

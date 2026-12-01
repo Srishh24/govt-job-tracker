@@ -476,7 +476,57 @@ function parseDetailPage(html) {
       /recruit|notification|post|vacanc|invit|applica/i.test(p));
   if (intro) d.intro = intro.slice(0, 320);
   d.extra = parseSections(article);
+  Object.assign(d, parseExperience(get(/experience/), d.extra, qual));
   return d;
+}
+
+// ---------- experience needed ----------
+const NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15 };
+const YEARS_RE = /\b(\d{1,2}(?:\.\d)?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen)\s*(?:\(\s*\d+\s*\)\s*)?(?:\+\s*)?[\s-]*(?:years?|yrs?)\b/i;
+const NO_EXP_RE = /\b(no (?:prior |previous |work )?experience (?:is )?(?:required|needed|necessary)|experience\s*[:\-–]?\s*(?:nil|not required|none|not applicable|n\/?a)\b|freshers? (?:can|may|are eligible)|fresh(?:ers)? graduates)/i;
+
+function toYears(m) {
+  const v = m[1].toLowerCase();
+  return NUM_WORDS[v] != null ? NUM_WORDS[v] : parseFloat(v);
+}
+
+// Returns { experience: "short text", expYears: number | 0 } or {} when the page says nothing.
+function parseExperience(tableValue, extra, qualText) {
+  const candidates = [];
+  if (tableValue) candidates.push(tableValue);
+  for (const s of (extra && extra.sections) || []) {
+    if (!["eligibility", "vacancies", "notes", "cannot", "rounds"].includes(s.kind)) continue;
+    for (const it of s.items) if (/experience|freshers?/i.test(it)) candidates.push(it);
+    for (const t of s.tables) {
+      const head = t[0] || [];
+      const col = head.findIndex((h) => /experience/i.test(h));
+      if (col >= 0) for (const r of t.slice(1, 6)) if (r[col]) candidates.push(`${r[0]}: ${r[col]}`);
+      for (const r of t) if (/^experience/i.test(r[0] || "") && r[1]) candidates.push(r[1]);
+    }
+  }
+  if (qualText && /experience/i.test(qualText)) candidates.push(qualText);
+
+  for (const c of candidates) if (NO_EXP_RE.test(c)) return { experience: "Not required, freshers can apply", expYears: 0 };
+
+  const withYears = candidates
+    .map((c) => {
+      // Look at the part of the text around the word "experience".
+      const i = c.search(/experience/i);
+      const near = i >= 0 ? c.slice(Math.max(0, i - 90), i + 120) : c;
+      const m = near.match(YEARS_RE) || (/^experience|years?/i.test(c) ? c.match(YEARS_RE) : null);
+      return m ? { text: c, years: toYears(m) } : null;
+    })
+    .filter((x) => x && x.years > 0 && x.years <= 35);
+  if (withYears.length) {
+    const years = Math.min(...withYears.map((x) => x.years));
+    const best = withYears.find((x) => x.years === years);
+    const varies = new Set(withYears.map((x) => x.years)).size > 1;
+    const preferred = /prefer|desirable|added advantage/i.test(best.text) && !/essential|must|mandatory|minimum|at least/i.test(best.text);
+    return { experience: best.text.replace(/\s+/g, " ").slice(0, 220), expYears: years, expVaries: varies, expPreferred: preferred };
+  }
+  // Mentioned but no number, e.g. "Relevant experience preferred".
+  const vague = candidates.find((c) => /experience/i.test(c) && c.length < 220);
+  return vague ? { experience: vague.replace(/\s+/g, " "), expYears: null } : {};
 }
 
 // ---------- long-form sections for the "Maybe" page (stored in data/details/<id>.json) ----------
@@ -553,7 +603,7 @@ function parseSections(article) {
 }
 
 // Bump when the page parser changes, so every job page is read again once.
-const DETAILS_VERSION = 2;
+const DETAILS_VERSION = 3;
 const DETAILS_DIR = path.join(root, "data", "details");
 const pendingExtra = new Map();
 
@@ -582,11 +632,16 @@ function applyDetails(job, d) {
   if (parts.length) j.eligibility = parts.join(". ").replace(/\.\./g, ".") + ".";
   if (d.intro) j.description = d.intro;
   if (d.officialSite) j.officialSite = d.officialSite;
+  j.experience = d.experience || null;
+  j.expYears = d.expYears === undefined ? null : d.expYears;
+  j.expVaries = !!d.expVaries;
+  j.expPreferred = !!d.expPreferred;
   return j;
 }
 
 const DETAIL_FIELDS = ["salary", "formStart", "formEnd", "examDate", "examDateText", "examLevels", "minQualification",
-  "ageMin", "ageMax", "eligibility", "description", "officialSite", "detailsFetched", "detailsV", "hasExtra"];
+  "ageMin", "ageMax", "eligibility", "description", "officialSite", "detailsFetched", "detailsV", "hasExtra",
+  "experience", "expYears", "expVaries", "expPreferred"];
 
 // Fill details for jobs that don't have them yet, newest first, up to DETAIL_LIMIT pages per run.
 async function fillDetails(jobs, previousById, errors) {

@@ -236,6 +236,10 @@ button { cursor: pointer; }
 .meta span { display: inline-flex; gap: 5px; align-items: center; min-width: 0; }
 .meta .sal { font-weight: 600; }
 .meta .missing { color: var(--muted); font-weight: 400; }
+.meta .exp-need { color: var(--amber); font-weight: 600; }
+.meta .exp-none { color: var(--green); font-weight: 600; }
+.stat.wide { grid-column: 1 / -1; }
+.exp-detail { display: block; color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 2px; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .chip { font-size: 11.5px; font-weight: 600; background: var(--brand-soft); color: var(--brand-2); padding: 3px 8px; border-radius: 7px; }
 .chip.branch { background: var(--purple-bg); color: var(--purple); }
@@ -328,6 +332,7 @@ button { cursor: pointer; }
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; font-size: 13.5px; }
 .checklist li { display: flex; gap: 8px; align-items: flex-start; min-width: 0; overflow-wrap: anywhere; }
 .checklist li span { flex: none; }
+.checklist li > div { min-width: 0; flex: 1; }
 .checklist li.bad { color: var(--red); font-weight: 600; }
 .rounds { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 8px 2px 4px; scrollbar-width: none; }
 .rounds::-webkit-scrollbar { display: none; }
